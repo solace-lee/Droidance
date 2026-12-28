@@ -8,15 +8,15 @@ Record a notable change in `Unreleased` within the same pull request that implem
 
 ## [Unreleased]
 
-### Added
+## [0.6.1] - 2026-12-29
 
-- Skydive can switch Android apps, inspect the active window and track outstanding targets across apps when the session accepts native tools. A local app search panel is also available via Spotlight.
+- Improve multi-app task execution, including cross-platform price comparisons and consolidated results.
+- Improve spoken feedback and automatically read task conclusions aloud when enabled.
+- Fix Live startup requiring multiple taps, reduce connection delays, and add connection progress and cancellation.
+- Add direct app search, launching, and switching in Skydive.
+- Improve Skydive startup reliability, gesture recovery, and voice interruption handling.
 
-### Fixed
-
-- Start Live on the first tap while device controls reconnect. Show connection progress, allow cancellation and skip repacking local files on reconnect.
-- Keep Skydive sessions within the eight-tool limit. Check the foreground app before recording each result and read the conclusion aloud when reply playback is enabled and remote speech is silent.
-- Keep Skydive responsive after interrupted drags and missing frames. New speech can interrupt queued actions when the service signals speech onset.
+*Skydive remains experimental. Avoid using your primary account.*
 
 ## [0.6.0] - 2026-12-23
 
