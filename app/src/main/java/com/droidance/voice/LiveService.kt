@@ -31,6 +31,7 @@ class LiveService : Service() {
     companion object {
         internal val moveIsland = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         internal val running = mutableStateOf(false)
+        internal val connecting = mutableStateOf(false)
         private const val CHANNEL = "live_voice"
         private const val STOP = "com.droidance.live.STOP"
     }
@@ -141,7 +142,16 @@ class LiveService : Service() {
     }
 
     private val label get() = panel.caption
-    private val island by lazy { ShellControlIsland(this, client, panel, ::end) }
+    private val island by lazy {
+        ShellControlIsland(this, client, panel) {
+            if (!stopped && !connectedOnce) showConnectionFailure()
+            end()
+        }
+    }
+
+    private fun showConnectionFailure() {
+        Toast.makeText(this, R.string.runtime_unavailable_error, Toast.LENGTH_LONG).show()
+    }
     @Volatile private var stopped = false
     private val off = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = end()
@@ -172,6 +182,7 @@ class LiveService : Service() {
         }
         if (running.value) return START_NOT_STICKY
         running.value = true
+        connecting.value = true
         val isSkydive = intent.getStringExtra("route") == "skydive"
         skydiveMode = isSkydive
         val title = getString(
@@ -192,7 +203,10 @@ class LiveService : Service() {
                     controls.speaker.value = settings.skydiveReadReplies
                 }
                 showControls()
-                withTimeout(2500) { while (!island.visible) delay(16) }
+                if (!island.awaitVisible(client.liveControlAttachTimeoutMs)) {
+                    showConnectionFailure()
+                    return@launch
+                }
                 check(visible())
                 withContext(Dispatchers.IO) {
                     val connected: suspend () -> Unit = {
@@ -206,6 +220,7 @@ class LiveService : Service() {
                                 check(!foreground.value)
                             }
                             connectedOnce = true
+                            connecting.value = false
                             render()
                             updateCaption("")
                         }
@@ -420,6 +435,7 @@ class LiveService : Service() {
     override fun onDestroy() {
         stopped = true
         running.value = false
+        connecting.value = false
         stopSkydiveSpeech()
         runCatching { skydiveTts?.close() }
         skydiveTts = null

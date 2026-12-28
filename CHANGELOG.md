@@ -10,6 +10,7 @@ Record a notable change in `Unreleased` within the same pull request that implem
 
 ### Fixed
 
+- Start Live on the first tap while device controls reconnect. Show connection progress, allow cancellation and skip repacking local files on reconnect.
 - Keep Skydive responsive after interrupted drags and missing frames. New speech can interrupt queued actions when the service signals speech onset.
 
 ## [0.6.0] - 2026-12-23

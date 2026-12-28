@@ -10,6 +10,7 @@ internal data class RuntimeTransportPolicy(
     val foregroundPollMs: Long,
     val backgroundPollMs: Long,
     val reconnectMs: Long,
+    val liveControlAttachTimeoutMs: Long,
     val maxPendingTasks: Int,
     val maxRetainedTasks: Int,
     val completedRetentionMs: Long,
@@ -20,6 +21,7 @@ internal data class RuntimeTransportPolicy(
 ) {
     init {
         require(foregroundPollMs > 0 && backgroundPollMs >= foregroundPollMs && reconnectMs > 0)
+        require(liveControlAttachTimeoutMs > 0)
         require(maxPendingTasks > 0 && maxRetainedTasks > 0 && completedRetentionMs > 0)
         require(displayContentPollMs > 0)
         require(maxBufferedChunks > 0 && maxBufferedChars > 0 && resultBatchChunks in 1..maxBufferedChunks)

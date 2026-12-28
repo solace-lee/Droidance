@@ -60,6 +60,7 @@ import java.util.function.ObjIntConsumer;
  * as the background display binder service.
  */
 public final class VirtualSpaceSidecarService extends IVirtualSpaceSidecar.Stub {
+    public static final String INITIAL_STORAGE_REQUIRED = "INITIAL_RUNTIME_STORAGE_REQUIRED";
     public static final String SERVICE_NAME = "droidance_vspace";
     private static final String DISPLAY_NAME = "Wireless Display";
     private static final String CLIP_LABEL = "text";
@@ -1915,6 +1916,10 @@ public final class VirtualSpaceSidecarService extends IVirtualSpaceSidecar.Stub 
             } finally { android.os.Binder.restoreCallingIdentity(identity); }
         } catch (Throwable error) {
             try { if (storage != null) storage.close(); } catch (Exception ignored) {}
+            if (error instanceof InvocationTargetException && error.getCause() instanceof IllegalStateException
+                    && INITIAL_STORAGE_REQUIRED.equals(error.getCause().getMessage())) {
+                throw new IllegalStateException(INITIAL_STORAGE_REQUIRED);
+            }
             android.util.Log.e("DroidanceVSpace", "Runtime bootstrap failed", error);
             fail("runtime start failed: " + deepestCauseMessage(error));
             if (error instanceof InvocationTargetException
