@@ -22,4 +22,8 @@ interface ILiveDeviceSession {
     boolean startVideoStream(in android.view.Surface surface, int width, int height, int fps);
     void stopVideoStream();
     void close();
+    String foregroundPackage(int expectedAuthority);
+    Bundle inspectWindow(boolean includeControls, int expectedWindow, int expectedAuthority);
+    boolean launchApp(String packageName, String action, String keyword, int expectedWindow, int expectedAuthority);
+    boolean replaceFocusedText(String text, int expectedWindow, int expectedAuthority);
 }

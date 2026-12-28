@@ -102,6 +102,12 @@ internal class SkydiveFrameRegistry(private val maxEntries: Int = 256) {
     }
 
     @Synchronized
+    fun discardBeforeWindow(window: Int) {
+        frames.entries.removeAll { it.value.inputWindow < window }
+        pinnedStampMs = null
+    }
+
+    @Synchronized
     fun size(): Int = frames.size
 
     @Synchronized

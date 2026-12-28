@@ -41,7 +41,34 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
+
+/** Measure decoded playout, not packet counts. Silence is common on an open audio track. */
+internal class SkydivePlayout {
+    @Volatile private var lastAudibleMs = -1L
+
+    fun recent(nowMs: Long): Boolean {
+        val last = lastAudibleMs
+        return last >= 0 && nowMs - last in 0L..1_000L
+    }
+
+    fun observe(pcm: ByteBuffer, nowMs: Long): Boolean {
+        val samples = pcm.remaining() / 2
+        if (samples == 0) return false
+        pcm.order(ByteOrder.nativeOrder())
+        var energy = 0L
+        for (index in 0 until samples) {
+            val sample = pcm.getShort(pcm.position() + 2 * index).toInt()
+            energy += sample * sample
+        }
+        // Ignore silence and low-level comfort noise below roughly -46 dBFS.
+        if (energy < 160L * 160L * samples) return false
+        val started = !recent(nowMs)
+        lastAudibleMs = nowMs
+        return started
+    }
+}
 
 /**
  * Full-duplex WebRTC peer for Skydive Live:
@@ -59,6 +86,7 @@ internal class SkydivePeer(
     private val onMessage: (String) -> Unit,
     private val onCaptureStarted: () -> Unit,
     private val onEnded: (failure: Failure?) -> Unit,
+    private val onRemoteSpeech: () -> Unit = {},
     private val onMicPcm16k: ((ByteArray) -> Unit)? = null
 ) : AutoCloseable {
     enum class Failure {
@@ -103,34 +131,8 @@ internal class SkydivePeer(
     private var lastCapturedFrameMs = java.util.concurrent.atomic.AtomicLong(0L)
     private var unpausedSinceMs = java.util.concurrent.atomic.AtomicLong(0L)
     private var stallWatchJob: kotlinx.coroutines.Job? = null
-    @Volatile private var remoteAudioReceived = false
-    @Volatile private var lastAudioStatsCheckMs = 0L
-
-    val hasRemoteAudio: Boolean
-        get() {
-            if (remoteAudioReceived) return true
-            val now = System.currentTimeMillis()
-            if (now - lastAudioStatsCheckMs >= 1_200L) {
-                lastAudioStatsCheckMs = now
-                refreshRemoteAudioStats()
-            }
-            return remoteAudioReceived
-        }
-
-    private fun refreshRemoteAudioStats() {
-        val peer = pc ?: return
-        if (closed) return
-        runCatching {
-            peer.getStats { report ->
-                val received = report.statsMap.values.any { stat ->
-                    stat.type == "inbound-rtp" &&
-                        (stat.members["kind"] as? String) == "audio" &&
-                        ((stat.members["bytesReceived"] as? Number)?.toLong() ?: 0L) > 0L
-                }
-                if (received) remoteAudioReceived = true
-            }
-        }
-    }
+    private val playout = SkydivePlayout()
+    val remoteSpeechActive: Boolean get() = playout.recent(android.os.SystemClock.elapsedRealtime())
 
     fun start() {
         scope.launch {
@@ -236,7 +238,9 @@ internal class SkydivePeer(
                 val answer = withContext(Dispatchers.IO) {
                     val client = SkydiveSignaling({ forceRefresh ->
                         SkydiveAccount.access(context, forceRefresh)
-                    }).also { signaling = it }
+                    }, sessionContext = (context.applicationContext as com.droidance.DroidanceApp)
+                        .ruleConfigManager.readMarkdownSection("skydive.md", "session")
+                    ).also { signaling = it }
                     if (closed) error("Closed")
                     client.negotiate(offerSdp, ink = false)
                 }
@@ -507,8 +511,11 @@ internal class SkydivePeer(
         override fun onSignalingChange(state: PeerConnection.SignalingState) {}
         override fun onAddStream(stream: MediaStream) {}
         override fun onTrack(transceiver: RtpTransceiver) {
-            if (transceiver.receiver.track()?.kind() == "audio") {
-                refreshRemoteAudioStats()
+            val track = transceiver.receiver.track() as? org.webrtc.AudioTrack ?: return
+            track.addSink { pcm, bits, _, _, _, _ ->
+                if (!closed && speakerWanted && bits == 16 &&
+                    playout.observe(pcm, android.os.SystemClock.elapsedRealtime())
+                ) main.post { if (!closed) onRemoteSpeech() }
             }
         }
         override fun onRemoveStream(stream: MediaStream) {}

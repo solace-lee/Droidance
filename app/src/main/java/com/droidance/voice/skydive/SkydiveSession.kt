@@ -65,7 +65,7 @@ internal class SkydiveSession(
     private val settings: VoiceSettings = VoiceSettings(),
     private val onState: (SkydiveUiState) -> Unit,
     private val onToast: (Int) -> Unit,
-    private val onSpeakFallback: (String) -> Unit = {},
+    private val onSpeakFallback: (String, Boolean) -> Unit = { _, _ -> },
     private val onStopSpeakFallback: () -> Unit = {}
 ) {
     private val sessionId = "skydive-${UUID.randomUUID()}"
@@ -98,6 +98,7 @@ internal class SkydiveSession(
     @Volatile private var deviceHeight = context.resources.displayMetrics.heightPixels
     @Volatile private var device: ILiveDeviceSession? = null
     @Volatile private var peer: SkydivePeer? = null
+    val remoteSpeechActive get() = peer?.remoteSpeechActive == true
     @Volatile private var uiState = SkydiveUiState()
     @Volatile private var lastOperatingAt = 0L
 
@@ -210,14 +211,14 @@ internal class SkydiveSession(
     }
 
     @Synchronized
-    private fun showTransientCaption(scope: CoroutineScope, text: String, speak: Boolean) {
+    private fun showTransientCaption(scope: CoroutineScope, text: String, speak: Boolean, finalReply: Boolean = false) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         updateState { it.copy(caption = clean) }
         scheduleCaptionClear(scope)
         recordAssistantLine(scope, clean)
-        if (speak && controls.speaker.value && peer?.hasRemoteAudio != true) {
-            onSpeakFallback(clean)
+        if (speak && controls.speaker.value && !pauseRequested && !uiState.paused && !uiState.touching && !remoteSpeechActive) {
+            onSpeakFallback(clean, finalReply)
         }
     }
 
@@ -496,23 +497,48 @@ internal class SkydiveSession(
             override fun currentAuthorityEpoch(): Int = authorityEpoch.get()
         }
 
+        val androidTools = SkydiveAndroidTools(
+            context.applicationContext as com.droidance.DroidanceApp, liveDevice,
+            onOpening = { label ->
+                lastOperatingAt = System.currentTimeMillis()
+                val text = context.getString(R.string.skydive_opening, label)
+                updateState { it.copy(phase = SkydivePhase.OPERATING, actionLabel = text, caption = "") }
+                recordHistory(this@coroutineScope, "notice", text, code = "skydive_action")
+            },
+            sync = { syncEpochsFromDevice(liveDevice) }
+        )
         lateinit var rtc: SkydivePeer
         val protocol = SkydiveProtocol(
             frames = frames,
             adapter = adapter,
             send = { rtc.send(it) },
             onReady = { rtc.activateCapture() },
+            onTool = { name, args, frame, current ->
+                androidTools.execute(name, args, frame) {
+                    isActive && !pauseRequested && !uiState.touching && !uiState.paused && current()
+                }
+            },
+            verifySource = androidTools::verifySource,
+            onReply = { text ->
+                showTransientCaption(this@coroutineScope, text, speak = true, finalReply = true)
+            },
+            onSpeechStarted = onStopSpeakFallback,
+            onProgress = { remaining, total ->
+                val text = context.getString(R.string.skydive_progress, total - remaining, total)
+                showTransientCaption(this@coroutineScope, text, speak = false)
+            },
+            onPendingStop = { remaining ->
+                showTransientCaption(this@coroutineScope, context.getString(R.string.skydive_pending, remaining), speak = false)
+            },
             onLabel = { label ->
                 showTransientCaption(this@coroutineScope, label, speak = true)
             },
             onTurnStopped = {
                 lastOperatingAt = 0L
-                onStopSpeakFallback()
                 updateState { it.copy(phase = if (it.paused) SkydivePhase.PAUSED else SkydivePhase.LISTENING) }
             },
             onEnd = { outcome ->
                 endStatus = if (outcome == SkydiveProtocol.Outcome.FINISHED) "completed" else "error"
-                onStopSpeakFallback()
                 when (outcome) {
                     SkydiveProtocol.Outcome.ACCESS_DENIED -> onToast(R.string.skydive_error_access_denied)
                     SkydiveProtocol.Outcome.USAGE_LIMITED -> onToast(R.string.skydive_error_usage_limit)
@@ -606,6 +632,7 @@ internal class SkydiveSession(
                 }
                 ended.complete(Unit)
             },
+            onRemoteSpeech = onStopSpeakFallback,
             onMicPcm16k = null
         )
         peer = rtc
@@ -665,7 +692,7 @@ internal class SkydiveSession(
             speakerJob.cancel()
             pollJob.cancel()
             captionClearJob?.cancel()
-            onStopSpeakFallback()
+            if (endStatus != "completed") onStopSpeakFallback()
             runCatching { protocol.sendClose() }
             runCatching { rtc.close() }
             peer = null

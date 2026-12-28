@@ -133,4 +133,10 @@
     <string name="skydive_history_paused">已暂停</string>
     <string name="skydive_history_resumed">已继续</string>
     <string name="skydive_history_actions_count">动作 ×%1$d</string>
+    <string name="skydive_find_app">搜索应用</string>
+    <string name="skydive_no_apps">未找到匹配的应用</string>
+    <string name="skydive_cannot_open">无法打开此应用</string>
+    <string name="skydive_opening">正在打开%1$s</string>
+    <string name="skydive_progress">已核对 %1$d/%2$d 项</string>
+    <string name="skydive_pending">本轮已停止，仍有 %1$d 项待处理</string>
 </resources>

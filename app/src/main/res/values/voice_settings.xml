@@ -133,4 +133,10 @@
     <string name="skydive_history_paused">Paused</string>
     <string name="skydive_history_resumed">Resumed</string>
     <string name="skydive_history_actions_count">Actions ×%1$d</string>
+    <string name="skydive_find_app">Search apps</string>
+    <string name="skydive_no_apps">No matching apps</string>
+    <string name="skydive_cannot_open">Unable to open this app</string>
+    <string name="skydive_opening">Opening %1$s</string>
+    <string name="skydive_progress">Targets reviewed: %1$d/%2$d</string>
+    <string name="skydive_pending">Turn stopped with %1$d pending</string>
 </resources>

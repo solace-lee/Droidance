@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
  */
 internal class SkydiveSignaling(
     private val credentialsProvider: (forceRefresh: Boolean) -> SkydiveCredentials,
+    private val sessionContext: String,
     private val endpointUrl: String = ENDPOINT_URL,
     private val timeoutMs: Long = 15_000L
 ) : AutoCloseable {
@@ -71,7 +72,7 @@ internal class SkydiveSignaling(
         check(!closed) { "Signaling closed" }
         val credentials = credentialsProvider(forceRefresh)
         if (credentials.accessToken.isBlank()) throw IOException("ChatGPT sign-in required")
-        val payload = buildOffer(offerSdp, platform, ink).toString().toRequestBody(JSON_MEDIA_TYPE)
+        val payload = buildOffer(offerSdp, sessionContext, platform, ink).toString().toRequestBody(JSON_MEDIA_TYPE)
         val request = Request.Builder()
             .url(endpointUrl)
             .post(payload)
@@ -123,6 +124,7 @@ internal class SkydiveSignaling(
 
         fun buildOffer(
             sdp: String,
+            sessionContext: String,
             platform: Platform = PROTOTYPE_PLATFORM,
             ink: Boolean = false
         ): JSONObject {
@@ -134,7 +136,7 @@ internal class SkydiveSignaling(
             }
             val computer = JSONObject()
                 .put("platform", platform.wire)
-                .put("reasoning_effort", "low")
+                .put("reasoning_effort", "medium")
                 .put("command_extensions", JSONArray().put("hangup"))
                 .put(
                     "timing",
@@ -147,7 +149,7 @@ internal class SkydiveSignaling(
                     "keyboard",
                     JSONObject()
                         .put("keys", JSONArray())
-                        .put("symbolic_hotkeys", JSONArray())
+                        .put("symbolic_hotkeys", JSONArray().put("spotlight"))
                 )
                 .put("drawing", JSONObject().put("supported", drawing))
                 .put("previews", JSONArray())
@@ -157,6 +159,8 @@ internal class SkydiveSignaling(
                     JSONObject()
                         .put("type", "skydive")
                         .put("computer", computer)
+                        .put("context", sessionContext)
+                        .put("tools", SkydiveTools.declarations())
                         .put("input", JSONArray())
                 )
                 .put(

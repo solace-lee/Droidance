@@ -134,7 +134,7 @@ internal class SkydiveMailbox(
                         speechStarted = true
                     )
                 }
-                "session.created", "error", "closed" ->
+                "session.created", "error", "closed", "tool.call" ->
                     Classification(protected = true, immediatePreempt = false, cleanVoiceStop = false)
                 "computer.safety.started" -> {
                     val checkId = event.optString("check_id").takeIf { it.isNotBlank() }

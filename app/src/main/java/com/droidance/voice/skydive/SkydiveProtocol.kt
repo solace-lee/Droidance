@@ -148,6 +148,14 @@ internal class SkydiveProtocol(
     private val onTurnStopped: () -> Unit,
     private val onEnd: (Outcome) -> Unit,
     private val onTranscript: (isUser: Boolean, text: String) -> Unit = { _, _ -> },
+    private val onTool: suspend (String, JSONObject, SkydiveFrame, () -> Boolean) -> JSONObject =
+        { _, _, _, _ -> SkydiveTools.failure("device_unavailable") },
+    private val verifySource: suspend (String, SkydiveFrame) -> JSONObject =
+        { _, _ -> SkydiveTools.failure("device_unavailable") },
+    private val onReply: (String) -> Unit = {},
+    private val onSpeechStarted: () -> Unit = {},
+    private val onProgress: (Int, Int) -> Unit = { _, _ -> },
+    private val onPendingStop: (Int) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis
 ) {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, USAGE_LIMITED }
@@ -223,6 +231,9 @@ internal class SkydiveProtocol(
     private var heldModifiers = mutableListOf<String>()
     private val pending = LinkedHashMap<String, PendingCommand?>()
     private val completed = LinkedHashSet<String>()
+    private val checklist = SkydiveTools.Checklist()
+    private var acceptedTools = emptySet<String>()
+    private val toolReceipts = linkedMapOf<String, String>()
     private val resultEventIds = LinkedHashSet<String>()
 
     fun bindSession(id: String) {
@@ -264,7 +275,10 @@ internal class SkydiveProtocol(
             }
             val reason = if (classification.speechStarted) "speech_started" else "preempt"
             interrupt(cleanVoiceStop = classification.cleanVoiceStop, reason = reason)
-            if (classification.speechStarted) onTurnStopped()
+            if (classification.speechStarted) {
+                onSpeechStarted()
+                onTurnStopped()
+            }
             return revision.get()
         }
     }
@@ -373,6 +387,19 @@ internal class SkydiveProtocol(
             val type = event.optString("type")
             if (type == "error") {
                 val outcome = classifyServiceError(event, beforeCreation = !active)
+                val code = event.optJSONObject("error")?.optString("code") ?: event.optString("code")
+                logWarn("Service error beforeCreation=${!active} outcome=$outcome code=${code.take(64).filter { it.isLetterOrDigit() || it == '_' }}")
+                if (!active && code == "invalid_session") {
+                    val error = event.optJSONObject("error") ?: event
+                    // Only report schema identifiers, never arbitrary server text or session content.
+                    val detail = error.optString("param") + " " + error.optString("message")
+                    val fields = setOf("session", "tools", "parameters", "type", "properties", "required",
+                        "description", "name", "context", "keyboard", "symbolic_hotkeys", "reasoning_effort",
+                        "computer", "unknown", "unsupported", "invalid", "maximum", "limit", "expected",
+                        "field", "string", "array", "object", "missing", "length", "long", "many") + SkydiveTools.names
+                    val hints = detail.lowercase().split(Regex("[^a-z_]+")).filter { it in fields }.take(24)
+                    logDebug("rejected session fields=$hints")
+                }
                 finish(outcome)
                 return
             }
@@ -393,6 +420,8 @@ internal class SkydiveProtocol(
                     finish(Outcome.FAILED)
                     return
                 }
+                acceptedTools = SkydiveTools.accepted(event.getJSONObject("session").optJSONArray("tools"))
+                logDebug("session ready tools=$acceptedTools")
                 active = true
                 onReady()
                 return
@@ -409,17 +438,7 @@ internal class SkydiveProtocol(
             }
             when (type) {
                 "telemetry.frame" -> return
-                "tool.call" -> {
-                    val callId = event.optString("call_id").takeIf { it.isNotBlank() && it.length <= 256 }
-                        ?: throw IllegalArgumentException("Invalid tool call_id")
-                    sendResult(
-                        JSONObject()
-                            .put("type", "tool.result.submit")
-                            .put("call_id", callId)
-                            .put("status", "failed")
-                            .put("output", "Tool not declared by Skydive.")
-                    )
-                }
+                "tool.call" -> handleTool(event, enqueuedRevision ?: revision.get())
                 "computer.safety.started" -> {
                     val checkId = event.optString("check_id").takeIf { it.isNotBlank() && it.length <= 256 }
                         ?: throw IllegalArgumentException("Invalid check_id")
@@ -445,12 +464,98 @@ internal class SkydiveProtocol(
                 }
                 else -> handlePresentation(event)
             }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (err: Exception) {
             logWarn("Protocol error: ${err.message}")
             finish(Outcome.FAILED)
         } finally {
             activeWork.set(false)
         }
+    }
+
+    private suspend fun handleTool(event: JSONObject, rev: Long) {
+        val id = (event.opt("call_id") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 }
+            ?: throw IllegalArgumentException("Invalid tool call_id")
+        val name = event.optString("name")
+        val args = SkydiveTools.arguments(name, event.opt("arguments"))
+        val previous = toolReceipts[id]
+        val current = { !ended && revision.get() == rev && safetyCheckId == null }
+        val output = when {
+            previous != null -> previous
+            toolReceipts.size >= 1024 -> SkydiveTools.failure("call_limit").toString()
+            name !in acceptedTools -> SkydiveTools.failure("tool_not_negotiated").toString()
+            args == null -> SkydiveTools.failure("invalid_arguments").toString()
+            !current() || drag != null -> SkydiveTools.failure("interrupted").toString()
+            else -> {
+                val result = try {
+                    when {
+                        name == "plan_task" -> checklist.plan(args.getString("targets"))
+                        name == "record_result" && args.getString("target").isEmpty() -> {
+                            if (checklist.remaining > 0) checklist.snapshotWithError("targets_pending")
+                            else {
+                                onReply(args.getString("reply"))
+                                JSONObject().put("reported", true)
+                            }
+                        }
+                        else -> {
+                            val frame = if (event.has("input_video_capture_ntp_ms")) {
+                                frames.get(event.optLong("input_video_capture_ntp_ms", -1))
+                            } else frames.latest?.let { frames.get(it.stampMs) }
+                            if (frame == null || frame.authorityEpoch != adapter.currentAuthorityEpoch() ||
+                                frame.inputWindow != adapter.currentWindowEpoch()
+                            ) {
+                                SkydiveTools.failure("stale_context")
+                            } else if (name == "record_result") {
+                                recordResult(args, frame, current)
+                            } else {
+                                val response = onTool(name, args, frame, current)
+                                if (response.optBoolean("dispatched")) {
+                                    cursor = null
+                                    heldModifiers.clear()
+                                    adapter.endContinuation()
+                                    frames.discardBeforeWindow(adapter.currentWindowEpoch())
+                                }
+                                if (current()) response else SkydiveTools.failure("interrupted")
+                            }
+                        }
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    SkydiveTools.failure("device_unavailable")
+                }
+                if (!result.has("error") && result.has("remaining")) {
+                    onProgress(checklist.remaining, checklist.size)
+                    if (name == "record_result" && checklist.remaining == 0) {
+                        onReply(args.getString("reply").ifBlank { checklist.report() })
+                    }
+                }
+                result.toString()
+            }
+        }
+        if (ended) return
+        if (toolReceipts.size < 1024) toolReceipts[id] = output
+        val error = JSONObject(output).optString("error")
+        val status = if (error.isEmpty()) "succeeded" else "failed"
+        logDebug("tool=${name.takeIf { it in SkydiveTools.names } ?: "unknown"} status=$status reason=$error remaining=${checklist.remaining}")
+        sendResult(JSONObject().put("type", "tool.result.submit").put("call_id", id)
+            .put("status", status).put("output", output))
+    }
+
+    private suspend fun recordResult(args: JSONObject, frame: SkydiveFrame, current: () -> Boolean): JSONObject {
+        val target = args.getString("target")
+        if (!checklist.pending(target)) return checklist.snapshotWithError("target_not_pending")
+        val evidence = verifySource(checklist.source(target), frame)
+        if (!current() || frame.inputWindow != adapter.currentWindowEpoch() ||
+            frame.authorityEpoch != adapter.currentAuthorityEpoch()
+        ) return SkydiveTools.failure("interrupted")
+        if (evidence.has("error") || evidence.optString("foreground").isBlank()) {
+            return checklist.snapshotWithError(evidence.optString("error", "window_unavailable"))
+                .put("expected_app", evidence.opt("expected_app"))
+                .put("foreground", evidence.opt("foreground"))
+        }
+        return checklist.record(target, args.getString("observation"))
     }
 
     /** Presentation events can be delivered directly on the data channel without
@@ -482,6 +587,7 @@ internal class SkydiveProtocol(
             "response.audio_transcript.done",
             "response.output_audio_transcript.done",
             "response.text.done",
+            "response.output_text.done",
             "output.audio.transcript.done",
             "output.transcript" -> {
                 event.optString("transcript").ifBlank { event.optString("text") }
@@ -548,6 +654,7 @@ internal class SkydiveProtocol(
                 if (cmd == null || (!entry.terminal && (startedRevision != revision.get() || batchPreemptedByTerminal))) {
                     if (effectiveType == "computer.move") cursor = null
                     val reason = if (cmd == null) "cancelled" else "interrupted"
+                    logDebug("skip seq=$batchSeq cmd=$effectiveType reason=$reason terminal=$batchPreemptedByTerminal")
                     metrics.recordResult(effectiveType.ifBlank { "unknown" }, "skipped", 0L, null, reason, continuation = false)
                     acknowledge(entry.id, "skipped")
                     continue
@@ -560,7 +667,9 @@ internal class SkydiveProtocol(
                     drainPendingInterrupt()
                     chainStamp = null
                     chainState = null
+                    logDebug("turn stopped remaining=${checklist.remaining}")
                     onTurnStopped()
+                    if (checklist.remaining > 0 && startedRevision == revision.get()) onPendingStop(checklist.remaining)
                     acknowledge(entry.id, "succeeded")
                     continue
                 }
@@ -1187,6 +1296,9 @@ internal class SkydiveProtocol(
                 KeyEvent.KEYCODE_0 + (keyName[0] - '0')
             } else {
                 return null
+            }
+            if (mods == setOf("cmd") && keyCode == KeyEvent.KEYCODE_SPACE) {
+                return intArrayOf(KeyEvent.KEYCODE_SEARCH)
             }
             // Alt+Left maps cleanly to Android Back when no extra modifiers are held.
             if (mods == setOf("option") && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
