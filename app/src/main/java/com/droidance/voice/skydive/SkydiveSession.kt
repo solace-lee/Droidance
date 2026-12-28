@@ -99,8 +99,9 @@ internal class SkydiveSession(
     @Volatile private var device: ILiveDeviceSession? = null
     @Volatile private var peer: SkydivePeer? = null
     @Volatile private var uiState = SkydiveUiState()
-    private var lastOperatingAt = 0L
+    @Volatile private var lastOperatingAt = 0L
 
+    @Synchronized
     private fun updateState(transform: (SkydiveUiState) -> SkydiveUiState) {
         val next = transform(uiState)
         uiState = next
@@ -208,21 +209,27 @@ internal class SkydiveSession(
         }
     }
 
+    @Synchronized
     private fun showTransientCaption(scope: CoroutineScope, text: String, speak: Boolean) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        captionClearJob?.cancel()
         updateState { it.copy(caption = clean) }
+        scheduleCaptionClear(scope)
         recordAssistantLine(scope, clean)
         if (speak && controls.speaker.value && peer?.hasRemoteAudio != true) {
             onSpeakFallback(clean)
         }
+    }
+
+    private fun scheduleCaptionClear(scope: CoroutineScope) {
+        captionClearJob?.cancel()
         captionClearJob = scope.launch {
             delay(5_000L)
-            updateState { it.copy(caption = "", transcript = "", actionLabel = "") }
+            updateState { if (isActive) it.copy(caption = "", transcript = "") else it }
         }
     }
 
+    @Synchronized
     private fun recordUserUtterance(scope: CoroutineScope, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -230,41 +237,10 @@ internal class SkydiveSession(
         if (clean == lastUserTranscript && now - lastUserTranscriptAt in 0L..2_500L) return
         lastUserTranscript = clean
         lastUserTranscriptAt = now
-        updateState { it.copy(transcript = clean) }
+        updateState { it.copy(transcript = clean, caption = "") }
+        scheduleCaptionClear(scope)
+        if (com.droidance.BuildConfig.DEBUG) android.util.Log.d("SkydiveSession", "User transcript received")
         recordHistory(scope, "user", clean)
-    }
-
-    private fun tryFastLabelBypass(scope: CoroutineScope, raw: String): Boolean {
-        val typeHint = if ("\"computer.label.updated\"" in raw) "computer.label.updated"
-        else if ("\"input_audio_transcription.completed\"" in raw) "conversation.item.input_audio_transcription.completed"
-        else if ("\"response.audio_transcript.done\"" in raw) "response.audio_transcript.done"
-        else return false
-        val obj = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return false
-        if (obj.optString("type") != typeHint) return false
-        return when (typeHint) {
-            "computer.label.updated" -> {
-                val label = obj.optJSONObject("label")?.optString("text")?.ifBlank { null }
-                    ?: (obj.opt("label") as? String)
-                    ?: obj.optString("text")
-                if (label.isNotBlank() && label.length <= 8192) {
-                    showTransientCaption(scope, label, speak = true)
-                }
-                true
-            }
-            "conversation.item.input_audio_transcription.completed" -> {
-                val t = obj.optString("transcript").trim()
-                if (t.isNotEmpty()) {
-                    recordUserUtterance(scope, t)
-                }
-                true
-            }
-            "response.audio_transcript.done" -> {
-                val t = obj.optString("transcript").trim()
-                if (t.isNotEmpty()) showTransientCaption(scope, t, speak = true)
-                true
-            }
-            else -> false
-        }
     }
 
     private fun syncEpochsFromDevice(session: ILiveDeviceSession): Boolean {
@@ -597,20 +573,7 @@ internal class SkydiveSession(
                 )
             },
             onAnswer = { id -> protocol.bindSession(id) },
-            onMessage = { raw ->
-                // Handle labels/transcripts immediately without waiting behind action execution,
-                // preempt immediately on stop/hangup/safety.started, and enqueue strictly FIFO
-                // bound to the interrupt revision observed on arrival.
-                if (!tryFastLabelBypass(this@coroutineScope, raw)) {
-                    val classification = SkydiveMailbox.classifyEvent(raw)
-                    val rev = if (classification.immediatePreempt) {
-                        protocol.preemptForEvent(classification)
-                    } else {
-                        protocol.currentRevision()
-                    }
-                    mailbox.enqueue(raw, rev, classification)
-                }
-            },
+            onMessage = { raw -> protocol.enqueueIncoming(raw, mailbox) },
             onCaptureStarted = {
                 launch {
                     runCatching { onConnected() }

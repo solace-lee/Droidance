@@ -201,7 +201,7 @@ internal class SkydiveProtocol(
     )
 
     private var sessionId: String? = null
-    private var active = false
+    @Volatile private var active = false
     @Volatile private var ended = false
     @Volatile private var lastBatchSeq: Long = -1L
     private var safetyCheckId: String? = null
@@ -242,7 +242,7 @@ internal class SkydiveProtocol(
     }
 
     /**
-     * Thread-safe, deduplicated preemption for incoming stop/hangup/safety.started events.
+     * Thread-safe, deduplicated preemption for speech, stop, hangup and safety events.
      * Guarantees each unique terminal event bumps [revision] at most once and replayed
      * events never interrupt newer commands.
      */
@@ -262,7 +262,9 @@ internal class SkydiveProtocol(
                     return revision.get()
                 }
             }
-            interrupt(cleanVoiceStop = classification.cleanVoiceStop, reason = "preempt:${classification.preemptIds.firstOrNull() ?: "event"}")
+            val reason = if (classification.speechStarted) "speech_started" else "preempt"
+            interrupt(cleanVoiceStop = classification.cleanVoiceStop, reason = reason)
+            if (classification.speechStarted) onTurnStopped()
             return revision.get()
         }
     }
@@ -347,6 +349,18 @@ internal class SkydiveProtocol(
         }
     }
 
+    /** Runs on the data channel. Only structured events may preempt actions.
+     * The worker still owns all command parsing, ordering and device execution. */
+    fun enqueueIncoming(raw: String, mailbox: SkydiveMailbox) {
+        if (ended) return
+        val event = runCatching { JSONObject(raw) }.getOrNull()
+        if (event != null && handlePresentation(event)) return
+        val classification = SkydiveMailbox.classifyEvent(event)
+        val rev = preemptForEvent(classification)
+        // Speech has no command receipt. It has already interrupted the old turn.
+        if (!classification.speechStarted) mailbox.enqueue(raw, rev, classification)
+    }
+
     suspend fun receive(raw: String, enqueuedRevision: Long? = null) {
         if (ended) return
         activeWork.set(true)
@@ -395,13 +409,6 @@ internal class SkydiveProtocol(
             }
             when (type) {
                 "telemetry.frame" -> return
-                "computer.label.updated" -> {
-                    val label = event.optJSONObject("label")?.optString("text")
-                        ?.ifBlank { null }
-                        ?: (event.opt("label") as? String)
-                        ?: event.optString("text")
-                    if (label.isNotBlank() && label.length <= 8192) onLabel(label.trim())
-                }
                 "tool.call" -> {
                     val callId = event.optString("call_id").takeIf { it.isNotBlank() && it.length <= 256 }
                         ?: throw IllegalArgumentException("Invalid tool call_id")
@@ -436,12 +443,7 @@ internal class SkydiveProtocol(
                     if (safetyCheckId != null) throw IllegalStateException("Paused for safety check")
                     handleCommandBatch(event, enqueuedRevision)
                 }
-                else -> {
-                    // Inherit GPT Live voice/transcript events without tearing down the session.
-                    extractTranscript(type, event)?.let { (isUser, text) ->
-                        onTranscript(isUser, text)
-                    }
-                }
+                else -> handlePresentation(event)
             }
         } catch (err: Exception) {
             logWarn("Protocol error: ${err.message}")
@@ -449,6 +451,23 @@ internal class SkydiveProtocol(
         } finally {
             activeWork.set(false)
         }
+    }
+
+    /** Presentation events can be delivered directly on the data channel without
+     * accessing worker-owned command state or waiting behind a gesture. */
+    private fun handlePresentation(event: JSONObject): Boolean {
+        if (!active || ended) return false
+        val type = event.optString("type")
+        if (type == "computer.label.updated") {
+            val label = event.optJSONObject("label")?.optString("text")?.ifBlank { null }
+                ?: (event.opt("label") as? String)
+                ?: event.optString("text")
+            if (label.isNotBlank() && label.length <= 8192) onLabel(label.trim())
+            return true
+        }
+        val (isUser, text) = extractTranscript(type, event) ?: return false
+        onTranscript(isUser, text)
+        return true
     }
 
     private fun extractTranscript(type: String, event: JSONObject): Pair<Boolean, String>? {
@@ -552,13 +571,19 @@ internal class SkydiveProtocol(
                     onEnd(Outcome.FINISHED)
                     return
                 }
-                val stamp = entry.stampMs ?: throw IllegalArgumentException("Missing frame timestamp")
                 val startedAtMs = clockMs()
-                val outcome = executeCommand(cmd, stamp, prevTap, chainStamp, chainState)
+                val outcome = executeCommand(cmd, entry.stampMs, prevTap, chainStamp, chainState, startedRevision)
                 val execMs = clockMs() - startedAtMs
                 // Never reuse a stale pointer position after a failed or skipped move.
                 if (cmdType == "computer.move" && outcome.status != "succeeded") {
                     cursor = null
+                }
+                if (outcome.status != "succeeded" && (cmdType == "computer.move" || cmdType == "computer.release") &&
+                    activeDragGestureId.get() >= 0L
+                ) {
+                    // Without a valid cursor the gesture cannot finish. Release it now
+                    // so subsequent instructions don't wait for the device watchdog.
+                    interrupt(reason = "invalid_drag_step")
                 }
                 if (outcome.status == "skipped" && outcome.skipReason != null) {
                     logDebug("skip seq=$batchSeq cmd=$cmdType reason=${outcome.skipReason} frameAgeMs=${outcome.frameAgeMs} execMs=$execMs")
@@ -688,10 +713,11 @@ internal class SkydiveProtocol(
 
     private suspend fun executeCommand(
         cmd: JSONObject,
-        stampMs: Long,
+        stampMs: Long?,
         previousTap: TapMemory?,
         chainStamp: Long?,
-        chainState: LiveActionChain.State?
+        chainState: LiveActionChain.State?,
+        startedRevision: Long
     ): ExecOutcome {
         val type = cmd.optString("type")
         if (type == "computer.label") {
@@ -703,26 +729,28 @@ internal class SkydiveProtocol(
         if (type == "computer.sleep") {
             val ms = cmd.optLong("ms", -1L)
             if (ms !in 0L..9_999L) return ExecOutcome("failed")
-            if (drag != null && frames.get(stampMs) == null) {
+            if (drag != null && (stampMs == null || frames.get(stampMs) == null)) {
                 interrupt()
                 return ExecOutcome("skipped", skipReason = "stale_frame")
             }
-            val startRev = revision.get()
             val stepMs = 40L
             var remaining = ms
-            while (remaining > 0L && startRev == revision.get() && !ended) {
+            while (remaining > 0L && startedRevision == revision.get() && !ended) {
                 val slice = minOf(remaining, stepMs)
                 delay(slice)
                 remaining -= slice
             }
             drainPendingInterrupt()
-            return if (startRev == revision.get() && !ended) {
+            return if (startedRevision == revision.get() && !ended) {
                 ExecOutcome("succeeded", chainFrameStamp = chainStamp, nextChainState = chainState)
             } else {
                 ExecOutcome("skipped", skipReason = "interrupted")
             }
         }
 
+        // A missing frame makes this action unusable, not the whole session.
+        // Never substitute the latest screen for an unbound device command.
+        if (stampMs == null) return ExecOutcome("skipped", skipReason = "missing_frame")
         val nowMs = clockMs()
         val frame = frames.get(stampMs) ?: run {
             logDebug("stale_frame miss stamp=$stampMs latest=${frames.latest?.stampMs} size=${frames.size()} cmd=$type")
@@ -805,6 +833,9 @@ internal class SkydiveProtocol(
         }
 
         val wasContinuation = continuationKind != LiveActionChain.CONT_NONE
+        if (startedRevision != revision.get() || ended) {
+            return ExecOutcome("skipped", skipReason = "interrupted")
+        }
 
         return when (type) {
             "computer.move" -> {
@@ -831,10 +862,9 @@ internal class SkydiveProtocol(
                     val age = nowMs - previousTap.atMs
                     val wait = 60L - age
                     if (wait > 0) {
-                        val revBeforeWait = revision.get()
                         delay(wait)
                         drainPendingInterrupt()
-                        if (revision.get() != revBeforeWait || ended) {
+                        if (revision.get() != startedRevision || ended) {
                             return ExecOutcome(
                                 "skipped",
                                 skipReason = "interrupted",
@@ -1056,12 +1086,6 @@ internal class SkydiveProtocol(
                     frames.pruneStale(adapter.currentWindowEpoch(), adapter.currentAuthorityEpoch())
                     ExecOutcome("succeeded", frameAgeMs = frameAgeMs, wasContinuation = wasContinuation)
                 }
-            }
-            "computer.label" -> {
-                val text = cmd.optString("text").trim()
-                if (text.isEmpty() || text.length > 8192) return ExecOutcome("failed", frameAgeMs = frameAgeMs)
-                onLabel(text)
-                ExecOutcome("succeeded", frameAgeMs = frameAgeMs)
             }
             "computer.ink", "computer.annotations.clear" -> ExecOutcome("failed", frameAgeMs = frameAgeMs)
             else -> ExecOutcome("failed", frameAgeMs = frameAgeMs)

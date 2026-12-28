@@ -8,6 +8,10 @@ Record a notable change in `Unreleased` within the same pull request that implem
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep Skydive responsive after interrupted drags and missing frames. New speech can interrupt queued actions when the service signals speech onset.
+
 ## [0.6.0] - 2026-12-23
 
 - Add experimental Skydive live mode using WebRTC and Droidance's Shell sidecar (no MediaProjection prompt), with browser PKCE sign-in and Keystore-encrypted tokens. *Experimental: Android is not yet officially supported; avoid your primary account.*
