@@ -79,6 +79,11 @@ object ReasoningMetadata {
             }.filterNot { it == ReasoningEffort.NONE && reasoning["mandatory"].boolean() == true }
             return ReasoningCapability(efforts, parameter)
         }
+        val reasoningCapability = (entry["capabilities"] as? JsonObject)?.get("reasoning") as? JsonObject
+        if (reasoningCapability != null) {
+            if (reasoningCapability["supported"].boolean() == false) return ReasoningCapability(parameter = parameter)
+            return ReasoningCapability(reasoningCapability["effort"].efforts().orEmpty(), parameter)
+        }
         val effort = (entry["capabilities"] as? JsonObject)?.get("effort") as? JsonObject
         if (effort != null) {
             if (effort["supported"].boolean() == false) return ReasoningCapability(parameter = parameter)

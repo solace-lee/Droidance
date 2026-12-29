@@ -5,6 +5,7 @@ package com.droidance.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.droidance.BuildConfig
 import com.droidance.settings.ProviderConfigManager
 import com.droidance.settings.ProviderPreset
 import com.droidance.settings.endpointsFor
@@ -46,7 +47,7 @@ class ProviderEditViewModel @Inject constructor(
     val presets get() = configManager.presets
     val providerPresets get() = presets.filter { it.groupId == null }
     val addressPresets get() = _uiState.value.presetId?.let { presets.endpointsFor(it) }.orEmpty()
-    private val discovery = ProviderModelDiscovery(httpClient)
+    private val discovery = ProviderModelDiscovery(httpClient, "Droidance/${BuildConfig.VERSION_NAME}")
     private val _modelCatalog = MutableStateFlow(ProviderModelCatalogState())
     val modelCatalog: StateFlow<ProviderModelCatalogState> = _modelCatalog
     private val _customModels = MutableStateFlow<List<String>>(emptyList())

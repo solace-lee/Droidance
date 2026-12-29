@@ -17,6 +17,12 @@
       "domains": ["openrouter.ai"]
     },
     {
+      "slug": "opencode",
+      "drawable": "provider_opencode",
+      "aliases": ["opencode", "opencode go", "opencode zen"],
+      "domains": ["opencode.ai"]
+    },
+    {
       "slug": "volcengine",
       "drawable": "provider_volcengine",
       "aliases": ["volcengine", "volces", "volces ark", "火山引擎", "火山方舟"],

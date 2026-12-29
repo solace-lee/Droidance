@@ -22,12 +22,24 @@ internal fun Call.bindCancellation(context: CoroutineContext): CompletableJob = 
     child.invokeOnCompletion { failure -> if (failure != null) cancel() }
 }
 
-/** Supported provider routing hint only; it is neither a cached response nor a cache-hit claim. */
-internal fun Request.Builder.withCacheSession(scope: ModelDiagnosticScope?): Request.Builder = apply {
-    if (scope != null && build().url.host == "openrouter.ai") {
-        val session = MessageDigest.getInstance("SHA-256").digest(scope.threadId.toByteArray())
+/** Client identity plus provider routing hints; these are not cache-hit claims. */
+internal fun Request.Builder.withCacheSession(
+    scope: ModelDiagnosticScope?,
+    userAgent: String = "Droidance",
+    fallbackSessionKey: String? = null
+): Request.Builder = apply {
+    header("User-Agent", userAgent.trim().ifBlank { "Droidance" })
+    val host = build().url.host
+    val isOpenRouter = host == "openrouter.ai"
+    val isOpenCode = host == "opencode.ai" || host.endsWith(".opencode.ai")
+    val sessionKey = scope?.threadId ?: fallbackSessionKey?.takeIf { isOpenCode }
+    if (sessionKey != null && (isOpenRouter || isOpenCode)) {
+        val session = MessageDigest.getInstance("SHA-256").digest(sessionKey.toByteArray())
             .joinToString("") { "%02x".format(it) }
-        header("x-session-id", "droidance-$session")
+        when {
+            isOpenRouter -> header("x-session-id", "droidance-$session")
+            else -> header("x-opencode-session", "droidance-$session")
+        }
     }
 }
 

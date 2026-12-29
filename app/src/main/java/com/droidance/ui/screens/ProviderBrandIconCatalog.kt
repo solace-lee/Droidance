@@ -35,6 +35,7 @@ internal object ProviderBrandIconCatalog {
     private val drawableResources = mapOf(
         "provider_deepseek" to R.drawable.provider_deepseek,
         "provider_openrouter" to R.drawable.provider_openrouter,
+        "provider_opencode" to R.drawable.provider_opencode,
         "provider_volcengine" to R.drawable.provider_volcengine,
         "provider_openai" to R.drawable.provider_openai,
         "provider_anthropic" to R.drawable.provider_anthropic,

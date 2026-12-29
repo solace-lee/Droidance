@@ -4,6 +4,7 @@
 package com.droidance.settings
 
 import android.content.Context
+import com.droidance.BuildConfig
 import com.droidance.core.model.llm.ModelDiscoveryResult
 import com.droidance.core.model.llm.ProviderModelDiscovery
 import com.droidance.core.model.llm.models.*
@@ -34,7 +35,7 @@ class ReasoningCapabilityRepository @Inject constructor(
     private val cache = ReasoningCapabilityCache(catalog, runCatching {
         json.decodeFromString<ReasoningCacheSnapshot>(prefs.getString("cache", "{}").orEmpty())
     }.getOrDefault(ReasoningCacheSnapshot()))
-    private val discovery = ProviderModelDiscovery(httpClient)
+    private val discovery = ProviderModelDiscovery(httpClient, "Droidance/${BuildConfig.VERSION_NAME}")
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val _revision = MutableStateFlow(0L)
     val revision = _revision.asStateFlow()

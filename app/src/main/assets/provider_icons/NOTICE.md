@@ -8,7 +8,7 @@ The bundled provider icons are sourced from Lobe Icons 1.93.0 and its
 - License text: [Lobe Icons 1.93.0](../licenses/lobe-icons-MIT-1.93.0.txt),
   copied from the published `@lobehub/icons@1.93.0` package.
 
-The current catalog lists 29 providers. Their `provider_*.webp` resources
+The current catalog lists 30 providers. Their `provider_*.webp` resources
 are retained in `res/drawable-nodpi/` and `res/drawable-night-nodpi/`; the
 catalog is used to resolve the appropriate brand image in the settings UI.
 It identifies artwork, not native protocol support for every provider.

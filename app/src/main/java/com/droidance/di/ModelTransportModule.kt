@@ -75,7 +75,8 @@ object ModelTransportModule {
                 diagnostics.recordTokenUsage(inputTokens, outputTokens)
             override fun warning(tag: String, message: String) { android.util.Log.w(tag, message) }
             override fun debug(tag: String, message: String) { android.util.Log.d(tag, message) }
-        }
+        },
+        clientUserAgent = "Droidance/${com.droidance.BuildConfig.VERSION_NAME}"
     )
 
     @Provides

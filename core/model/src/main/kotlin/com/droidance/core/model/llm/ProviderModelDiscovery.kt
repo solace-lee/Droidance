@@ -27,7 +27,10 @@ sealed interface ModelDiscoveryResult {
 }
 
 /** A bounded models request to the configured API address, without redirecting credentials. */
-class ProviderModelDiscovery(httpClient: OkHttpClient) {
+class ProviderModelDiscovery(
+    httpClient: OkHttpClient,
+    private val userAgent: String = "Droidance"
+) {
     private val client = httpClient.newBuilder()
         .callTimeout(10, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
@@ -43,7 +46,9 @@ class ProviderModelDiscovery(httpClient: OkHttpClient) {
                 ?: return ModelDiscoveryResult.Unavailable
             if (root.username.isNotEmpty() || root.password.isNotEmpty() ||
                 root.query != null || root.fragment != null) return ModelDiscoveryResult.Unavailable
-            val builder = Request.Builder().url(root.newBuilder().addPathSegment("models").build())
+            val builder = Request.Builder()
+                .url(root.newBuilder().addPathSegment("models").build())
+                .header("User-Agent", userAgent.trim().ifBlank { "Droidance" })
             val key = apiKey.trim()
             if (key.isNotBlank()) {
                 when (transport) {

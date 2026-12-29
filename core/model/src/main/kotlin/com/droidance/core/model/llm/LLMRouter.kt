@@ -22,6 +22,7 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.net.SocketTimeoutException
 import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -36,7 +37,8 @@ class LLMRouter(
     private val httpClient: OkHttpClient,
     private val configManager: TransportConfiguration,
     private val tokenUsageRepository: TransportUsageRecorder,
-    private val diagnostics: TransportDiagnostics
+    private val diagnostics: TransportDiagnostics,
+    private val clientUserAgent: String = "Droidance"
 ) : ModelClient {
     private companion object {
         const val FINAL_USAGE_GRACE_MS = 1_000L
@@ -47,6 +49,7 @@ class LLMRouter(
     override val modelSwitches: kotlinx.coroutines.flow.SharedFlow<ModelSwitchEvent> = switchEvents
 
     private val imageCache = MiniSkydiveCache()
+    private val fallbackSessionKey = UUID.randomUUID().toString()
     private val streamingHttpClient = CleartextNetworkPolicy.configure(httpClient.newBuilder())
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
@@ -65,7 +68,11 @@ class LLMRouter(
             "$scheme://$host$port/"
         }.getOrNull() ?: return
         // Zero-token, unauthenticated HEAD primes DNS, TCP, TLS session cache, and the OkHttp pool.
-        val request = Request.Builder().url(url).head().build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", clientUserAgent)
+            .head()
+            .build()
         val call = streamingHttpClient.newBuilder()
             .followRedirects(false)
             .callTimeout(3, TimeUnit.SECONDS)
@@ -872,7 +879,7 @@ class LLMRouter(
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
         val scope = coroutineContext[ModelDiagnosticScope]
-        val request = requestBuilder.withCacheSession(scope).build()
+        val request = requestBuilder.withCacheSession(scope, clientUserAgent, fallbackSessionKey).build()
         val builder = streamingHttpClient.newBuilder().eventListener(ModelTransportTiming(exchange, scope))
         if (useImageCache && scope != null && request.url.isHttps) {
             builder.followRedirects(false).addInterceptor(imageCache.interceptor(scope, requestJson))
@@ -1180,7 +1187,11 @@ class LLMRouter(
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
         val call = streamingHttpClient.newBuilder().eventListener(ModelTransportTiming(exchange, coroutineContext[ModelDiagnosticScope])).build()
-            .newCall(requestBuilder.withCacheSession(coroutineContext[ModelDiagnosticScope]).build())
+            .newCall(requestBuilder.withCacheSession(
+                coroutineContext[ModelDiagnosticScope],
+                clientUserAgent,
+                fallbackSessionKey
+            ).build())
         val cancellationBinding = call.bindCancellation(coroutineContext)
         requestTimeoutMs?.takeIf { it > 0L }?.let {
             call.timeout().timeout(it, TimeUnit.MILLISECONDS)
@@ -1351,7 +1362,11 @@ class LLMRouter(
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
         val call = streamingHttpClient.newBuilder().eventListener(ModelTransportTiming(exchange, coroutineContext[ModelDiagnosticScope])).build()
-            .newCall(requestBuilder.withCacheSession(coroutineContext[ModelDiagnosticScope]).build())
+            .newCall(requestBuilder.withCacheSession(
+                coroutineContext[ModelDiagnosticScope],
+                clientUserAgent,
+                fallbackSessionKey
+            ).build())
         val cancellationBinding = call.bindCancellation(coroutineContext)
         requestTimeoutMs?.takeIf { it > 0L }?.let {
             call.timeout().timeout(it, TimeUnit.MILLISECONDS)
@@ -1522,7 +1537,11 @@ class LLMRouter(
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
         val call = streamingHttpClient.newBuilder().eventListener(ModelTransportTiming(exchange, coroutineContext[ModelDiagnosticScope])).build()
-            .newCall(requestBuilder.withCacheSession(coroutineContext[ModelDiagnosticScope]).build())
+            .newCall(requestBuilder.withCacheSession(
+                coroutineContext[ModelDiagnosticScope],
+                clientUserAgent,
+                fallbackSessionKey
+            ).build())
         val cancellationBinding = call.bindCancellation(coroutineContext)
         requestTimeoutMs?.takeIf { it > 0L }?.let {
             call.timeout().timeout(it, TimeUnit.MILLISECONDS)
