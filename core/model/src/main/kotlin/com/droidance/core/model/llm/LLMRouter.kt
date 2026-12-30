@@ -1795,4 +1795,9 @@ private fun JsonObject.chatString(key: String): String? =
 
 class ChatCompletionsStreamFormatException(val outputLimitReached: Boolean = false) : IOException(
     if (outputLimitReached) "Chat Completions output limit reached" else "Malformed or incomplete Chat Completions stream"
-)
+) {
+    fun expandedOutputBudget(current: Int, ceiling: Int): Int =
+        if (outputLimitReached && current > 0 && ceiling > current) {
+            (current.toLong() * 2).coerceAtMost(ceiling.toLong()).toInt()
+        } else current
+}

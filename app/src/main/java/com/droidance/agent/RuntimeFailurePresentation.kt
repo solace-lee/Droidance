@@ -28,6 +28,8 @@ fun runtimeFailureMessageResource(error: Throwable): Int {
         error is DeferredMemoryEnqueueException -> R.string.memory_background_save_failed
         error is com.droidance.core.model.llm.OpenAIResponsesIncompleteException ->
             if (error.outputLimitReached) R.string.chat_output_limited else R.string.execution_model_request_failed
+        error is com.droidance.core.model.llm.ChatCompletionsStreamFormatException ->
+            if (error.outputLimitReached) R.string.chat_output_limited else R.string.execution_model_invalid_response
         error is com.droidance.core.model.llm.OpenAIResponsesUnterminatedException -> R.string.execution_model_invalid_response
         provider?.category == ProviderErrorCategory.AUTHENTICATION -> R.string.chat_provider_auth_failed
         provider?.category == ProviderErrorCategory.PERMISSION_DENIED -> R.string.chat_provider_permission_denied

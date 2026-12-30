@@ -6,6 +6,7 @@ package com.droidance.core.agent
 import com.droidance.core.agent.*
 
 import com.droidance.core.agent.harness.RegisteredHarnessTool
+import com.droidance.core.model.llm.ChatCompletionsStreamFormatException
 import com.droidance.core.model.llm.providerHttpException
 import com.droidance.core.model.llm.ModelClient
 import com.droidance.core.model.llm.ModelStreamPlan
@@ -148,6 +149,7 @@ class OperatorStreamCollector(
             fun offset(at: Long) = if (at > 0) (at - startedAt).coerceAtLeast(0).toString() else ""
             val firstOutputAt = listOf(streamProgress.firstContentAt, streamProgress.firstToolAt).filter { it > 0 }.minOrNull()
             val incomplete = failure as? com.droidance.core.model.llm.OpenAIResponsesIncompleteException
+            val chatFormat = failure as? ChatCompletionsStreamFormatException
             val providerFailure = failure?.providerHttpException()
             onMetrics(mapOf(
                 "requested_model" to requestPlan.initialModel,
@@ -190,7 +192,9 @@ class OperatorStreamCollector(
                 "response_provider_code" to providerFailure?.providerCode.orEmpty(),
                 "response_failure_type" to failure?.javaClass?.simpleName.orEmpty(),
                 "response_timeout_phase" to (failure as? ModelStreamTimeoutException)?.phase.orEmpty(),
-                "response_output_limit_reached" to (incomplete?.outputLimitReached == true).toString(),
+                "response_output_limit_reached" to (
+                    incomplete?.outputLimitReached == true || chatFormat?.outputLimitReached == true
+                ).toString(),
                 "returned_model" to streamProgress.returnedModel.orEmpty(),
                 "response_input_tokens" to streamProgress.inputTokens?.toString().orEmpty(),
                 "response_output_tokens" to (streamProgress.outputTokens ?: incomplete?.outputTokens)?.toString().orEmpty()

@@ -39,11 +39,11 @@ runtime_thresholds:
   llm_stream_idle_timeout_ms: 45000
   llm_first_output_timeout_ms: 0
   # Reserve space for reasoning and complete structured calls; the model may finish early.
-  # Observed rounds need at most about 3k reasoning and 3k output tokens; a larger budget only
-  # lets a runaway reasoning stream run longer. Truncation does not expand the budget, and a turn
-  # retries a truncated round at most llm_output_truncation_retries times.
+  # Routine rounds use llm_action_max_output_tokens. When a provider explicitly reports an
+  # output-limit truncation, the retry may double the budget, capped by llm_retry_max_output_tokens.
+  # A turn retries a truncated round at most llm_output_truncation_retries times.
   llm_action_max_output_tokens: 12288
-  llm_retry_max_output_tokens: 12288
+  llm_retry_max_output_tokens: 24576
   llm_output_truncation_retries: 1
   # A single device tool cannot hold the turn indefinitely; cancellation is recorded as a
   # terminal tool outcome and the next round can recover from the latest observation.

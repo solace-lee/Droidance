@@ -26,6 +26,7 @@ import com.droidance.core.agent.event.MemoryContextLoadedEventPayload
 import com.droidance.core.agent.event.MemoryContextScope
 import com.droidance.core.model.llm.DeferredToolUsage
 import com.droidance.core.model.llm.ProviderErrorCategory
+import com.droidance.core.model.llm.expandedOutputBudgetForRetry
 import com.droidance.core.model.llm.providerHttpException
 import com.droidance.core.model.llm.models.ChatMessage
 import com.droidance.core.model.llm.models.Role
@@ -1476,9 +1477,11 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
                 retryLimit = llmTransientRetryLimit
             )
         ) {
-            modelOutputBudget = (e as? com.droidance.core.model.llm.OpenAIResponsesIncompleteException)
-                ?.expandedOutputBudget(modelOutputBudget, thresholds.llmRetryMaxOutputTokens)
-                ?: modelOutputBudget
+            modelOutputBudget = expandedOutputBudgetForRetry(
+                error = e,
+                current = modelOutputBudget,
+                ceiling = thresholds.llmRetryMaxOutputTokens
+            )
             if (retryModelRequest("${failureClass}_RETRY", e)) return ModelRoundOutcome.RestartRound
         }
         settlePendingDurableRound("LLM_EXCEPTION")

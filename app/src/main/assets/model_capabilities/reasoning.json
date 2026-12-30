@@ -322,6 +322,21 @@
       ]
     },
     {
+      "ids": [
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-fast"
+      ],
+      "parameter": "REASONING_EFFORT",
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "sources": [
+        "https://opencode.ai/zen/go/v1/models"
+      ]
+    },
+    {
       "prefixes": [
         "o3",
         "o4-mini",

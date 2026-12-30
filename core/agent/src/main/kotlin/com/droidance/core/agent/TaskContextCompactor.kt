@@ -155,6 +155,7 @@ internal data class TaskCompactionInput(val source: String, val images: List<Cha
 
 /** Provider termination is classified before any partial summary can become a checkpoint. */
 internal fun compactionResponseFailure(error: Exception): Exception =
-    if (error is com.droidance.core.model.llm.OpenAIResponsesIncompleteException && error.outputLimitReached)
+    if ((error is com.droidance.core.model.llm.OpenAIResponsesIncompleteException && error.outputLimitReached) ||
+        (error is com.droidance.core.model.llm.ChatCompletionsStreamFormatException && error.outputLimitReached))
         com.droidance.core.agent.context.ContextCompactionOutputLimit(error)
     else error
