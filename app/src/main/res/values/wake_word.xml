@@ -14,6 +14,7 @@
     <string name="wake_word_model_missing">No AI model is configured</string>
     <string name="wake_word_command_failed">The command could not be completed</string>
     <string name="wake_word_model_error">Wake word model is unavailable</string>
+    <string name="wake_word_start_failed">Voice wake word could not be started</string>
     <string name="wake_word_permission_missing">Microphone permission is required</string>
     <string name="wake_word_status_running">Listening offline</string>
     <string name="wake_word_status_off">Off</string>

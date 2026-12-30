@@ -42,15 +42,17 @@ class WakeWordTileService : TileService() {
             openSettings()
             return
         }
-        val settings = WakeWordSettingsStore.read(this)
-        WakeWordSettingsStore.save(this, settings.copy(enabled = true))
-        WakeWordService.start(this)
-        refresh(optimistic = true)
+        launchFromTile(
+            Intent(this, WakeWordActivationActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+            },
+            requestCode = 1
+        )
+        refresh()
     }
 
-    private fun refresh(optimistic: Boolean = false) {
-        val active = WakeWordService.running.value ||
-            (optimistic && WakeWordSettingsStore.read(this).enabled)
+    private fun refresh() {
+        val active = WakeWordService.running.value
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         qsTile?.apply {
@@ -70,16 +72,20 @@ class WakeWordTileService : TileService() {
         }
     }
 
-    @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openSettings() {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
+        launchFromTile(intent, requestCode = 0)
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private fun launchFromTile(intent: Intent, requestCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pending = PendingIntent.getActivity(
                 this,
-                0,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

@@ -14,6 +14,7 @@
     <string name="wake_word_model_missing">尚未配置可用的 AI 模型</string>
     <string name="wake_word_command_failed">指令未能完成</string>
     <string name="wake_word_model_error">唤醒模型不可用</string>
+    <string name="wake_word_start_failed">无法开启语音唤醒</string>
     <string name="wake_word_permission_missing">需要麦克风权限</string>
     <string name="wake_word_status_running">离线监听中</string>
     <string name="wake_word_status_off">已关闭</string>

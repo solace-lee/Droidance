@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import com.droidance.DroidanceApp
@@ -64,6 +65,7 @@ class WakeWordService : Service() {
         private const val CHANNEL = "wake_word"
         private const val NOTIFICATION_ID = 8041
         private const val SAMPLE_RATE = 16_000
+        private const val TAG = "WakeWordService"
 
         val running = mutableStateOf(false)
 
@@ -85,6 +87,7 @@ class WakeWordService : Service() {
                 context,
                 WakeWordSettingsStore.read(context).copy(enabled = false)
             )
+            running.value = false
             context.stopService(Intent(context, WakeWordService::class.java))
         }
     }
@@ -114,6 +117,8 @@ class WakeWordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP || stopping) {
+            disableSettings()
+            running.value = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -128,7 +133,14 @@ class WakeWordService : Service() {
             showErrorAndStop()
             return START_NOT_STICKY
         }
-        startForegroundCompat(notification(R.string.wake_word_listening))
+        val foreground = runCatching {
+            startForegroundCompat(notification(R.string.wake_word_listening))
+        }
+        if (foreground.isFailure) {
+            Log.w(TAG, "Unable to enter the foreground", foreground.exceptionOrNull())
+            showErrorAndStop()
+            return START_NOT_STICKY
+        }
         running.value = true
         val previous = loop
         val restart = action == ACTION_RELOAD || previous?.isActive == true
@@ -140,7 +152,9 @@ class WakeWordService : Service() {
                     runLoop()
                 } catch (cancel: CancellationException) {
                     throw cancel
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    Log.w(TAG, "Wake word listener failed", error)
+                    disableSettings()
                     updateNotification(R.string.wake_word_model_error)
                     running.value = false
                     delay(2_000)
@@ -157,6 +171,7 @@ class WakeWordService : Service() {
         WakeWordModelFiles.prepare(this@WakeWordService)
         val keywordsFile = WakeWordModelFiles.writeKeywords(this@WakeWordService, settings.phrase)
         val spotter = openSpotter(settings, keywordsFile)
+        Log.i(TAG, "Wake word model initialized")
         try {
             while (currentCoroutineContext().isActive) {
                 settings = WakeWordSettingsStore.read(this@WakeWordService)
@@ -265,7 +280,7 @@ class WakeWordService : Service() {
             tokens = WakeWordModelFiles.file(this, WakeWordModelFiles.TOKENS).absolutePath,
             numThreads = 1,
             provider = "cpu",
-            modelType = "zipformer"
+            modelType = "zipformer2"
         )
         val config = KeywordSpotterConfig(
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
@@ -387,8 +402,18 @@ class WakeWordService : Service() {
     }
 
     private fun showErrorAndStop() {
+        disableSettings()
         running.value = false
         stopSelf()
+    }
+
+    private fun disableSettings() {
+        runCatching {
+            WakeWordSettingsStore.save(
+                this,
+                WakeWordSettingsStore.read(this).copy(enabled = false)
+            )
+        }
     }
 
     override fun onDestroy() {
