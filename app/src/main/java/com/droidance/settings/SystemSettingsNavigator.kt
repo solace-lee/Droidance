@@ -19,6 +19,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.droidance.R
+import com.droidance.agent.device.DroidanceAccessibilityService
 import com.droidance.core.device.air.AirModeNotificationController
 import com.droidance.core.device.air.DEBUG_SETTINGS_MASKED_SDK
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -42,6 +43,9 @@ class SystemSettingsNavigator @Inject constructor(
     fun isNotificationListenerEnabled(): Boolean =
         NotificationManagerCompat.getEnabledListenerPackages(context)
             .contains(context.packageName)
+
+    fun isAccessibilityServiceEnabled(): Boolean =
+        DroidanceAccessibilityService.isEnabled(context)
 
     fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -143,6 +147,15 @@ class SystemSettingsNavigator @Inject constructor(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (!startActivitySafely(intent)) {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
     }
 
     fun requestExactAlarmPermission() {

@@ -9,4 +9,5 @@ import com.droidance.core.agent.tools.*
 object ObservationModes {
     const val NONE = "none"
     const val PURE_VLM = "pure_vlm"
+    const val ACCESSIBILITY = "accessibility"
 }

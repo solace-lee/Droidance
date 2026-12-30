@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +59,7 @@ import kotlin.coroutines.coroutineContext
 import com.droidance.agent.RuntimeCapabilityRegistry
 import com.droidance.core.device.agent.device.DeviceBackend
 import com.droidance.agent.device.DisplaySnapshotResolver
+import com.droidance.agent.device.AccessibilityScreenReader
 import com.droidance.core.agent.device.DeviceExecutionStrategy
 import com.droidance.agent.device.DeviceInfoReader
 import com.droidance.core.agent.device.ExecutionContext
@@ -77,6 +79,7 @@ class ToolExecutor @Inject constructor(
     private val installedAppsManager: com.droidance.core.device.config.InstalledAppsManager,
     private val deepLinkKnowledgeStore: com.droidance.config.DeepLinkKnowledgeStore,
     private val localActionVerifier: LocalActionVerifier,
+    private val accessibilityReader: AccessibilityScreenReader,
     private val latencyTracker: com.droidance.core.agent.debug.TaskLatencyTracker,
     private val observeScreenTool: com.droidance.tools.observe.ObserveScreenTool,
     private val toolTurnServices: ToolTurnServices,
@@ -166,7 +169,7 @@ class ToolExecutor @Inject constructor(
     private val taskState: TaskState
         get() = toolTurnServices.requireCurrent().sessionContext.getOrPutTyped {
             TaskState(ToolObservationSession(executionContextStore, deviceBackend, displaySnapshotResolver,
-                observeScreenTool, ruleConfigManager, localActionVerifier, timingRecorder))
+                observeScreenTool, ruleConfigManager, localActionVerifier, timingRecorder, accessibilityReader))
         }
 
     private fun completionForTurn(): CompletionState = taskState.completionState
@@ -289,6 +292,9 @@ class ToolExecutor @Inject constructor(
                 observationSession.publishVisionFrame(token, frame)
             }
         }
+        observeScreenTool.setLastDumpElements = { elements ->
+            lastDumpElements = elements.toMutableList()
+        }
         registerBuiltinTools()
     }
 
@@ -350,7 +356,7 @@ class ToolExecutor @Inject constructor(
         val turnBinding = toolTurnServices.requireCurrent()
         val invocationState = turnBinding.sessionContext.getOrPutTyped {
             TaskState(ToolObservationSession(executionContextStore, deviceBackend, displaySnapshotResolver,
-                observeScreenTool, ruleConfigManager, localActionVerifier, timingRecorder))
+                observeScreenTool, ruleConfigManager, localActionVerifier, timingRecorder, accessibilityReader))
         }
 
         val executionContext = when (binding) {
@@ -537,7 +543,8 @@ class ToolExecutor @Inject constructor(
             val preTapComponent = groupBefore?.semanticState?.pageKey
                 ?: decisionBefore?.foregroundComponent
                 ?: deviceBackend.lastScreenFrame()?.foregroundComponent
-            val gestureBeforeFrame = if (groupBefore != null && toolCall.name == DeviceToolNames.SCREEN_ACT &&
+            val gestureBeforeFrame = if (groupBefore != null && !observationSession.usesSemanticObservation &&
+                toolCall.name == DeviceToolNames.SCREEN_ACT &&
                 com.droidance.core.agent.tools.GestureEffect.applies(toolCall.arguments)) deviceBackend.lastScreenFrame() else null
             val repeatedStillGesture = gestureBeforeFrame?.let { stalledGestureRepeat(toolCall.arguments, it) }
             var result = try {
@@ -653,6 +660,29 @@ class ToolExecutor @Inject constructor(
                     autoCaptureJob = launch(Dispatchers.IO + observationTiming) {
                         try {
                             if (toolTurnServices.currentOrNull() !== turnBinding) return@launch
+                            if (accessibilityReader.isEnabled()) {
+                                val started = SystemClock.elapsedRealtime()
+                                if (frameWaitMs > 0L) delay(frameWaitMs)
+                                val expectedPackage = runCatching {
+                                    localActionVerifier.currentForegroundPackageForContext(boundExecutionContext)
+                                }.getOrNull()
+                                val snapshot = accessibilityReader.captureSettled(
+                                    execution = boundExecutionContext,
+                                    expectedPackage = expectedPackage
+                                )
+                                coroutineContext.ensureActive()
+                                if (snapshot != null && snapshot.readableText.isNotBlank()) {
+                                    if (toolTurnServices.currentOrNull() !== turnBinding) return@launch
+                                    invocationState.observations.publishAccessibilitySnapshot(captureToken, snapshot)
+                                    observeScreenTool.cacheAccessibilitySnapshot(snapshot)
+                                    result = result.copy(metrics = result.metrics + mapOf(
+                                        "post_action_observation_channel_accessibility" to 1L,
+                                        "post_action_observation_ms" to
+                                            (SystemClock.elapsedRealtime() - started)
+                                    ))
+                                    return@launch
+                                }
+                            }
                             // Reuse the captured result or publish a fresh frame; readiness is assessed from actual pixels.
                             val autoFrame = reusableFrame ?: invocationState.observations.captureSettledAutoFrame(frameWaitMs)
                             coroutineContext.ensureActive()
@@ -1973,7 +2003,15 @@ class ToolExecutor @Inject constructor(
         set(value) { taskState.lastDumpElements = value }
 
     private suspend fun refreshScreenData(): String? {
-        return null
+        if (!accessibilityReader.isEnabled()) return null
+        val execution = executionContextStore.current() ?: return null
+        val expectedPackage = runCatching {
+            localActionVerifier.currentForegroundPackageForContext(execution)
+        }.getOrNull()
+        val snapshot = accessibilityReader.captureSettled(execution, expectedPackage) ?: return null
+        if (snapshot.readableText.isBlank()) return null
+        observeScreenTool.cacheAccessibilitySnapshot(snapshot)
+        return snapshot.readableText
     }
 
     private suspend fun performVerifiedTap(

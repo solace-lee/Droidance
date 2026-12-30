@@ -282,6 +282,7 @@ class SettingsViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 notificationListenerEnabled = systemSettingsNavigator.isNotificationListenerEnabled(),
+                accessibilityServiceEnabled = systemSettingsNavigator.isAccessibilityServiceEnabled(),
                 providerReady = isProviderReady(),
                 postNotificationsGranted = systemSettingsNavigator.isPermissionGrantedOrBelow(
                     Manifest.permission.POST_NOTIFICATIONS,
@@ -335,6 +336,10 @@ class SettingsViewModel @Inject constructor(
 
     fun openNotificationListenerSettings() {
         systemSettingsNavigator.openNotificationListenerSettings()
+    }
+
+    fun openAccessibilitySettings() {
+        systemSettingsNavigator.openAccessibilitySettings()
     }
 
     fun requestExactAlarmPermission() {
@@ -578,6 +583,7 @@ enum class DataClearTarget { CONVERSATIONS, LOGS }
 data class SettingsUiState(
     // 服务状态
     val notificationListenerEnabled: Boolean = false,
+    val accessibilityServiceEnabled: Boolean = false,
     val postNotificationsGranted: Boolean = false,
     val readContactsGranted: Boolean = false,
     val writeContactsGranted: Boolean = false,

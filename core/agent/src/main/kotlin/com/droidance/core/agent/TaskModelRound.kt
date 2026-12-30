@@ -107,7 +107,7 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
     var fullReasoning = ""
     suspend fun prepareModelObservation(): ModelRoundOutcome? {
         if (localKnowledge) return null
-        if ((initialScreenRequired || optionalLiveFrame) && rounds == 1 && toolExecutor.pendingScreenshotBase64 == null) {
+        if ((initialScreenRequired || optionalLiveFrame) && rounds == 1 && !toolExecutor.hasPendingObservation) {
             // Use the first frame only in its own frozen execution context. Passive live
             // observation must not turn a conversational reply into a device task.
             ensureDurableExecutionBinding(repairPurpose)
@@ -158,7 +158,7 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
                 toolExecutor.invalidatePendingObservation()
                 forceFreshObservationCapture = false
             }
-            if (!pendingObservationReady && toolExecutor.pendingScreenshotBase64 == null) {
+            if (!pendingObservationReady && !toolExecutor.hasPendingObservation) {
                 // 人工接管期间界面可能已变化，恢复后必须先取得同一执行空间的新帧。
                 try {
                     ensureExecutionStarted(DeviceToolNames.ANDROID_READ)
@@ -240,10 +240,10 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
                     throw cancelled
                 } catch (_: Exception) { /* Required initial observation is checked below. */ }
             }
-            if (currentObservationLease == null && toolExecutor.pendingScreenshotBase64 == null) {
+            if (currentObservationLease == null && !toolExecutor.hasPendingObservation) {
                 return ModelRoundOutcome.Terminal(groundedGuardStop())
             }
-        } else if (rounds == 1 && toolExecutor.pendingScreenshotBase64 == null) {
+        } else if (rounds == 1 && !toolExecutor.hasPendingObservation) {
             debugLogManager.appendEvent("⚡ first-round auto observe skipped; model chooses entry action")
         }
         return null

@@ -164,6 +164,8 @@ internal fun ChatInputBar(
     onOpenModelPicker: () -> Unit = {},
     onModelSelected: (ComposerModelOption?) -> Unit = {},
     isProcessing: Boolean,
+    preferSteer: Boolean = false,
+    onStop: () -> Unit = {},
     isEnabled: Boolean = true,
     queuedMessages: List<UIMessage> = emptyList(),
     canSteerQueued: Boolean = false,
@@ -387,8 +389,9 @@ internal fun ChatInputBar(
         val text = skillSubmissionText(inputText, selectedSkills, draftLabel)
         val requestedSkills = selectedSkills.map { it.requestedSkill() }
         val uris = pendingImageUris
-        val accepted = if (uris.isNotEmpty()) onSendImages(text, uris, ConversationSubmissionMode.QUEUE, requestedSkills, false, readReplies)
-            else onSendMessage(text, ConversationSubmissionMode.QUEUE, requestedSkills, false, readReplies)
+        val submissionMode = if (preferSteer) ConversationSubmissionMode.STEER else ConversationSubmissionMode.QUEUE
+        val accepted = if (uris.isNotEmpty()) onSendImages(text, uris, submissionMode, requestedSkills, false, readReplies)
+            else onSendMessage(text, submissionMode, requestedSkills, false, readReplies)
         if (!accepted) return
         haptics.confirm()
         keyboardActivationRequested = false
@@ -557,6 +560,8 @@ internal fun ChatInputBar(
                             }
                         }
                         val trailingActions: @Composable () -> Unit = {
+                            val processing = isProcessing && !liveRunning && !liveConnecting
+                            val primaryStop = processing && !hasDraft
                             IconButton(
                                 onClick = {
                                     if (liveConnecting) cancelLiveStart()
@@ -572,13 +577,22 @@ internal fun ChatInputBar(
                                         Modifier.size(18.dp))
                                 }
                             }
-                            val canAct = !liveConnecting &&
-                                (if (liveRunning) !hasDraft else isEnabled && (hasDraft || !isProcessing))
+                            if (processing && hasDraft) {
+                                ComposerStopButton(onClick = onStop)
+                            }
+                            val canAct = !liveConnecting && (when {
+                                liveRunning -> !hasDraft
+                                primaryStop -> true
+                                else -> isEnabled && (hasDraft || !isProcessing)
+                            })
                             IconButton(
                                 onClick = {
-                                    if (liveRunning) LiveService.moveIsland.tryEmit(Unit)
-                                    else if (hasDraft) submitMessage()
-                                    else { leaveEditor(); startingLive = true }
+                                    when {
+                                        liveRunning -> LiveService.moveIsland.tryEmit(Unit)
+                                        primaryStop -> onStop()
+                                        hasDraft -> submitMessage()
+                                        else -> { leaveEditor(); startingLive = true }
+                                    }
                                 },
                                 modifier = Modifier.size(ComposerIconButtonSize),
                                 enabled = canAct
@@ -587,7 +601,14 @@ internal fun ChatInputBar(
                                 Box(Modifier.size(34.dp).background(palette.onSurface.copy(
                                     alpha = if (canAct || liveConnecting) 1f else .24f), CircleShape),
                                     contentAlignment = Alignment.Center) {
-                                    if (liveConnecting) {
+                                    if (primaryStop) {
+                                        ConversationActionGlyph(
+                                            iconRes = R.drawable.ic_conversation_stop,
+                                            contentDescription = stringResource(R.string.common_stop),
+                                            modifier = Modifier.size(16.dp),
+                                            tint = palette.surface
+                                        )
+                                    } else if (liveConnecting) {
                                         val connecting = stringResource(R.string.live_connecting)
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp).semantics { contentDescription = connecting },
@@ -723,6 +744,27 @@ internal fun ChatInputBar(
     }
     skillPreview?.let { reference -> ComposerSkillDetails(reference) { skillPreview = null } }
 
+}
+
+@Composable
+private fun ComposerStopButton(onClick: () -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.width(40.dp).height(ComposerIconButtonSize)
+    ) {
+        Box(
+            modifier = Modifier.size(34.dp).background(palette.onSurface, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            ConversationActionGlyph(
+                iconRes = R.drawable.ic_conversation_stop,
+                contentDescription = stringResource(R.string.common_stop),
+                modifier = Modifier.size(16.dp),
+                tint = palette.surface
+            )
+        }
+    }
 }
 
 /** Fixed thumbnail geometry keeps image loading and removal from moving the editor. */

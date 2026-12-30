@@ -43,6 +43,7 @@ import com.droidance.ui.viewmodel.SettingsUiState
 internal data class DeviceCapabilityActions(
     val onBack: () -> Unit,
     val onOpenAirPairing: () -> Unit,
+    val onOpenAccessibilitySettings: () -> Unit,
     val onTaskWallMinutesChange: (Int) -> Unit,
     val onToggleDeepLink: () -> Unit
 )
@@ -73,8 +74,37 @@ internal fun DeviceCapabilitiesScreen(
             item { ReadinessSection(state, actions) }
             item {
                 Spacer(Modifier.height(20.dp))
+                AccessibilitySection(state, actions)
+            }
+            item {
+                Spacer(Modifier.height(20.dp))
                 ExecutionSettingsSection(state, actions)
             }
+        }
+    }
+}
+
+@Composable
+private fun AccessibilitySection(
+    state: SettingsUiState,
+    actions: DeviceCapabilityActions
+) {
+    Column {
+        SettingsSectionHeader(stringResource(R.string.settings_accessibility_section))
+        SettingsCardGroup {
+            SettingsNavItem(
+                title = stringResource(R.string.settings_accessibility_title),
+                subtitle = stringResource(
+                    if (state.accessibilityServiceEnabled) R.string.settings_accessibility_enabled_desc
+                    else R.string.settings_accessibility_disabled_desc
+                ),
+                value = stringResource(
+                    if (state.accessibilityServiceEnabled) R.string.settings_accessibility_enabled
+                    else R.string.settings_accessibility_disabled
+                ),
+                icon = DroidanceIcons.Eye,
+                onClick = actions.onOpenAccessibilitySettings
+            )
         }
     }
 }

@@ -9,8 +9,11 @@ import com.droidance.tools.observe.*
 
 import com.droidance.core.device.tools.DeviceScreenFrame
 import com.droidance.core.agent.event.ToolExecutionResult
+import com.droidance.core.agent.tools.AccessibilityScreenSnapshot
+import com.droidance.core.agent.tools.ObservationModes
 import android.util.LruCache
 import com.droidance.agent.LocalActionVerifier
+import com.droidance.agent.device.AccessibilityScreenReader
 import com.droidance.core.device.agent.device.DeviceBackend
 import com.droidance.config.RuleConfigManager
 import com.droidance.runtime.LiveCapture
@@ -51,7 +54,8 @@ class ObserveScreenTool @Inject constructor(
     private val localActionVerifier: LocalActionVerifier,
     private val capabilityRegistry: Lazy<RuntimeCapabilityRegistry>,
     private val executionContextStore: ExecutionContextStore,
-    private val virtualSpaceManager: Lazy<com.droidance.agent.device.VirtualSpaceManager>
+    private val virtualSpaceManager: Lazy<com.droidance.agent.device.VirtualSpaceManager>,
+    private val accessibilityReader: AccessibilityScreenReader
 ) {
     data class PublishedVisionFrame(
         val imageBase64: String?,
@@ -69,7 +73,8 @@ class ObserveScreenTool @Inject constructor(
         val nativeVisualFingerprint: Long? = null,
         val foregroundComponent: String? = null,
         val modelImageBytes: ByteArray? = null,
-        val nativeChangeSignature: com.droidance.core.agent.ScreenChangeSignature? = null
+        val nativeChangeSignature: com.droidance.core.agent.ScreenChangeSignature? = null,
+        val semanticFingerprint: String? = null
     )
 
     private fun frameRecoveryRepeats(): Int =
@@ -84,6 +89,7 @@ class ObserveScreenTool @Inject constructor(
 
     /** 图像与坐标元数据必须作为同一帧原子发布。 */
     var setPendingVisionFrame: (suspend (PublishedVisionFrame) -> Unit)? = null
+    var setLastDumpElements: ((List<com.droidance.core.device.tools.DumpElement>) -> Unit)? = null
 
     private data class ObserveCacheEntry(
         val fingerprint: String,
@@ -130,7 +136,8 @@ class ObserveScreenTool @Inject constructor(
         nativeFrameSha256: String? = null,
         nativeVisualFingerprint: Long? = null,
         foregroundComponent: String? = null,
-        nativeChangeSignature: com.droidance.core.agent.ScreenChangeSignature? = null
+        nativeChangeSignature: com.droidance.core.agent.ScreenChangeSignature? = null,
+        semanticFingerprint: String? = null
     ) {
         publishPendingScreenshot(
             base64 = base64,
@@ -148,7 +155,8 @@ class ObserveScreenTool @Inject constructor(
             nativeVisualFingerprint = nativeVisualFingerprint,
             foregroundComponent = foregroundComponent,
             modelImageBytes = frame?.jpegBytes,
-            nativeChangeSignature = nativeChangeSignature
+            nativeChangeSignature = nativeChangeSignature,
+            semanticFingerprint = semanticFingerprint
         )
     }
 
@@ -168,7 +176,8 @@ class ObserveScreenTool @Inject constructor(
         nativeVisualFingerprint: Long? = null,
         foregroundComponent: String? = null,
         modelImageBytes: ByteArray? = null,
-        nativeChangeSignature: com.droidance.core.agent.ScreenChangeSignature? = null
+        nativeChangeSignature: com.droidance.core.agent.ScreenChangeSignature? = null,
+        semanticFingerprint: String? = null
     ) {
         setPendingVisionFrame?.invoke(
             PublishedVisionFrame(
@@ -187,7 +196,8 @@ class ObserveScreenTool @Inject constructor(
                 nativeVisualFingerprint = nativeVisualFingerprint,
                 foregroundComponent = foregroundComponent,
                 modelImageBytes = modelImageBytes,
-                nativeChangeSignature = nativeChangeSignature
+                nativeChangeSignature = nativeChangeSignature,
+                semanticFingerprint = semanticFingerprint
             )
         )
     }
@@ -228,6 +238,19 @@ class ObserveScreenTool @Inject constructor(
         val capabilitySnapshot = registry.current()
         val executionContext = executionContextStore.requireCurrent()
         val displayId = executionContext.displayId
+        if (accessibilityReader.isEnabled()) {
+            val expectedPackage = runCatching {
+                localActionVerifier.currentForegroundPackageForContext(executionContext)
+            }.getOrNull()
+            val snapshot = accessibilityReader.captureSettled(executionContext, expectedPackage)
+            if (snapshot != null && snapshot.readableText.isNotBlank()) {
+                return publishAccessibilityObservation(snapshot, totalStarted)
+            }
+            debugLogManager.appendEvent(
+                "observe_screen accessibility unavailable or empty; falling back to screen capture"
+            )
+        }
+        setLastDumpElements?.invoke(emptyList())
         // 按当前执行空间截图。虚拟空间必须保持与主屏隔离，不能在后台帧失败时偷看主屏。
         val captureDisplayId = displayId.takeUnless { it == 0 }
         val prepared = providedFrame?.let { LiveCapture.resolve(it, executionContext) }
@@ -412,6 +435,71 @@ class ObserveScreenTool @Inject constructor(
         )
         return ToolProtocolResult.failed("VISION_PROVIDER_UNAVAILABLE", false)
     }
+
+    private suspend fun publishAccessibilityObservation(
+        snapshot: AccessibilityScreenSnapshot,
+        startedAtMs: Long
+    ): ToolExecutionResult {
+        val output = snapshot.modelOutput
+        val size = snapshot.width to snapshot.height
+        publishPendingScreenshot(
+            base64 = null,
+            mode = ObservationModes.ACCESSIBILITY,
+            frameScale = 1f,
+            frameSize = size,
+            physicalFrameSize = size,
+            physicalOrigin = 0 to 0,
+            readableText = snapshot.readableText,
+            screenText = output,
+            producedAtMs = snapshot.capturedAtMs,
+            foregroundComponent = snapshot.foregroundComponent,
+            semanticFingerprint = snapshot.fingerprint
+        )
+        cacheAccessibilitySnapshot(snapshot)
+        recordCuaFrameMetadata(
+            perceptionMode = ObservationModes.ACCESSIBILITY,
+            modelFrame = null,
+            screenSize = size
+        )
+        lastScreenFingerprint = snapshot.fingerprint
+        val elapsed = System.currentTimeMillis() - startedAtMs
+        debugLogManager.appendEvent(
+            "⚡ accessibility observe: total=${elapsed}ms, pkg=${snapshot.packageName ?: "unknown"}, " +
+                "nodes=${snapshot.nodes.size}, visited=${snapshot.visitedNodeCount}, truncated=${snapshot.truncated}"
+        )
+        return ToolProtocolResult.success(output).copy(
+            metrics = mapOf("accessibility_observation_ms" to elapsed)
+        )
+    }
+
+    fun cacheAccessibilitySnapshot(snapshot: AccessibilityScreenSnapshot) {
+        setLastDumpElements?.invoke(snapshot.nodes.map(::toDumpElement))
+    }
+
+    private fun toDumpElement(
+        node: com.droidance.core.agent.tools.AccessibilityObservedNode
+    ): com.droidance.core.device.tools.DumpElement = com.droidance.core.device.tools.DumpElement(
+        text = node.text,
+        desc = node.description,
+        resourceId = node.resourceId,
+        cx = node.centerX,
+        cy = node.centerY,
+        width = node.width,
+        height = node.height,
+        clickable = node.clickable,
+        editable = node.editable,
+        scrollable = node.scrollable,
+        className = node.className,
+        semanticLabel = listOf(node.text, node.description, node.hint)
+            .filter(String::isNotBlank)
+            .distinct()
+            .joinToString(" "),
+        checkable = node.checkable,
+        checked = node.checked,
+        enabled = node.enabled,
+        depth = node.depth,
+        focused = node.focused
+    )
 
     private fun observeCacheKey(fingerprint: String, mode: String, config: VisionFrameScaler.Config): String =
         "$fingerprint|$mode|${config.maxLongEdge}:${config.maxPixels}:${config.jpegQuality}"

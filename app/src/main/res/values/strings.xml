@@ -443,6 +443,14 @@
     <string name="onboarding_setup_device_root_ready">Root connection is ready</string>
     <string name="settings_ai_models">Models</string>
     <string name="settings_device_execution">Execution</string>
+    <string name="accessibility_service_label">Droidance screen reader</string>
+    <string name="accessibility_service_description">Reads visible interface text and controls on the active Droidance execution display when enabled. Screen capture remains the fallback.</string>
+    <string name="settings_accessibility_section">Screen reading</string>
+    <string name="settings_accessibility_title">Accessibility screen reader</string>
+    <string name="settings_accessibility_enabled">Enabled</string>
+    <string name="settings_accessibility_disabled">Off</string>
+    <string name="settings_accessibility_enabled_desc">Reading interface nodes first. Falls back to screen capture when unavailable.</string>
+    <string name="settings_accessibility_disabled_desc">Using screen capture. Enable this service to read interface nodes first; allow restricted settings if the system blocks it.</string>
     <string name="settings_permissions">Permissions</string>
     <string name="settings_data_controls">Data</string>
     <string name="settings_about">About</string>

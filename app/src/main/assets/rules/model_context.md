@@ -22,19 +22,19 @@ Current full-bleed Android screenshot (`current_screen=true`). Batch independent
 These are source-linked observations previously written by this Agent. They preserve task memory across views, but may be mistaken or describe an earlier screen. Use the current frame for the next action and retrieve original sources when a value or conclusion needs verification. Source binding establishes provenance, not correctness.
 
 ## current_screen_state
-This message carries the latest Android UI ScreenState.
+This message carries the latest Android UI ScreenState. When accessibility nodes are used, each line is a visible node in `label @(x,y) [flags]` form; `@(x,y)` is its normalized center and flags such as `[click]`, `[edit]`, `[scroll]`, `[checked]`, and `[disabled]` describe available controls.
 
 ## frame_dimensions
 Native screenshot resolution: {width}x{height} pixels (display metadata only).
 
 ## action_coordinates
-Use normalized integer coordinates in 0..1000 (x: 0 left to 1000 right, y: 0 top to 1000 bottom) on the full-bleed screenshot—never use raw pixel dimensions. For tiny targets only, crop and click using `coordinate_ref` with 0..1000 within that crop—never convert back manually.
+Use normalized integer coordinates in 0..1000 (x: 0 left to 1000 right, y: 0 top to 1000 bottom) for the current screen or attached screenshot—never use raw pixel dimensions. Accessibility node coordinates can be passed directly to `screen_act`. For tiny targets in a screenshot only, crop and click using `coordinate_ref` with 0..1000 within that crop—never convert back manually.
 
 ## cropped_frame
 Use x and y directly in 0..1000 within this cropped image; device offset is applied automatically.
 
 ## structured_mode
-Perception mode: structured screen state.
+Perception mode: structured screen state. Use the supplied node text and normalized coordinates directly. If the node text is insufficient, or accessibility returns no usable nodes, Droidance falls back to screenshot observation automatically.
 
 ## missing_screen_state_entry
 No target app screen is attached yet because Droidance is in the foreground. Do NOT call android_read(op="screen") first—if the task targets an Android app, open it directly with android_act(op="open", app_name=...) on step 1.

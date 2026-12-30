@@ -443,6 +443,14 @@
     <string name="onboarding_setup_device_root_ready">Root 通道已连接</string>
     <string name="settings_ai_models">模型</string>
     <string name="settings_device_execution">执行</string>
+    <string name="accessibility_service_label">Droidance 屏幕读取</string>
+    <string name="accessibility_service_description">开启后读取当前 Droidance 执行显示上的可见文字和控件；无法读取时自动回退到截图。</string>
+    <string name="settings_accessibility_section">屏幕读取</string>
+    <string name="settings_accessibility_title">无障碍屏幕读取</string>
+    <string name="settings_accessibility_enabled">已开启</string>
+    <string name="settings_accessibility_disabled">未开启</string>
+    <string name="settings_accessibility_enabled_desc">正在优先读取界面节点，不可用时自动回退到截图。</string>
+    <string name="settings_accessibility_disabled_desc">当前使用截图。开启后优先读取界面节点；如系统提示受限，请在应用信息中允许受限设置。</string>
     <string name="settings_permissions">权限</string>
     <string name="settings_data_controls">数据</string>
     <string name="settings_about">关于</string>

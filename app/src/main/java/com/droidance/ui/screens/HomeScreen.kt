@@ -514,6 +514,8 @@ internal fun HomeScreen(
                         initialSkillDraft = initialSkillDraft,
                         onManageSkills = onManageSkills,
                         isProcessing = isProcessing,
+                        preferSteer = isPaused || manualTakeoverReason.isNotBlank(),
+                        onStop = viewModel::stopTask,
                         isEnabled = threadProjectionFailure == null,
                         queuedMessages = messages.filter { it.isUser && it.turnId in queuedTurnIds },
                         canSteerQueued = canSteerQueued,

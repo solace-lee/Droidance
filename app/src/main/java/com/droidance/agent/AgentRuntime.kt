@@ -186,6 +186,9 @@ class AgentRuntime @Inject constructor(
                 listOf(text, selections).filter(String::isNotBlank).joinToString("\n\n"), images)
             pendingUserSteer.value = true
             cancelPendingUserInteraction(UserInteractionKind.HIGH_RISK_CONFIRMATION)
+            // A persisted steer is explicit user input. Resume a paused handoff so the waiting
+            // round can consume it; permission and high-risk confirmation gates still win.
+            if (_isPaused.value) resumeManualTakeover()
             // Only the active operator request or interruptible device action observes this signal.
             // Provider-wide cancellation would also interrupt Phase A.
             debugLogManager.appendEvent("User steer persisted for the active Agent boundary")

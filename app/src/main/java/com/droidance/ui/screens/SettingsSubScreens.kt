@@ -35,6 +35,7 @@ fun SettingsDeviceCapabilitiesScreen(
         actions = DeviceCapabilityActions(
             onBack = onBack,
             onOpenAirPairing = onOpenAirPairing,
+            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
             onTaskWallMinutesChange = viewModel::setTaskWallMinutes,
             onToggleDeepLink = viewModel::toggleDeepLink
         )

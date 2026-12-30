@@ -333,16 +333,25 @@ private fun EventStoreTaskCardBubble(
         if (toolConfirmation != null) {
             ToolConfirmationActionBlock(toolConfirmation, onToolConfirmation)
         } else if (paused && pendingPermission == null) {
-            TakeoverActionBlock(
-                action = TakeoverActionPresentation(
-                    interactionId = presentation.turnId,
-                    title = presentation.handoffTitle(),
-                    reason = publicDialogueText(intervention),
-                    state = TakeoverActionState.PENDING
-                ),
-                actionEnabled = canOpenVirtualSpace,
-                onOpenVirtualSpace = onOpenVirtualSpace
-            )
+            if (canOpenVirtualSpace) {
+                TakeoverActionBlock(
+                    action = TakeoverActionPresentation(
+                        interactionId = presentation.turnId,
+                        title = presentation.handoffTitle(),
+                        reason = publicDialogueText(intervention),
+                        state = TakeoverActionState.PENDING
+                    ),
+                    actionEnabled = true,
+                    onOpenVirtualSpace = onOpenVirtualSpace
+                )
+            } else if (intervention.isNotBlank()) {
+                SelectionContainer {
+                    FlatMarkdown(
+                        content = mobileMarkdownContent(publicDialogueText(intervention)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)
+                    )
+                }
+            }
         }
 
         if (paused && pendingPermission != null) {

@@ -51,6 +51,8 @@ interface ToolExecutorPort {
     fun invalidatePendingObservation()
     var pendingScreenStateText: String?
     val pendingScreenshotBase64: String?
+    val hasPendingObservation: Boolean
+        get() = currentPendingObservation() != null
     fun isCompletionRequested(): Boolean
     fun completionSummary(): String
     fun completionStatus(): String

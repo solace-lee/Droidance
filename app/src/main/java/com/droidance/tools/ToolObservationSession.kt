@@ -12,6 +12,7 @@ import com.droidance.tools.*
 import android.os.SystemClock
 import com.droidance.core.agent.LocalActionEvidence
 import com.droidance.agent.LocalActionVerifier
+import com.droidance.agent.device.AccessibilityScreenReader
 import com.droidance.core.device.agent.device.DeviceBackend
 import com.droidance.agent.device.DisplaySnapshotResolver
 import com.droidance.core.agent.device.ExecutionContext
@@ -40,7 +41,8 @@ internal class ToolObservationSession(
     private val observeScreenTool: ObserveScreenTool,
     private val ruleConfigManager: RuleConfigManager,
     private val localActionVerifier: LocalActionVerifier,
-    private val timingRecorder: ToolTimingRecorder
+    private val timingRecorder: ToolTimingRecorder,
+    private val accessibilityReader: AccessibilityScreenReader
 ) {
     val observationEnvelopeStore = ObservationEnvelopeStore()
     @Volatile var currentModelCoordinateMapper = ModelCoordinateMapper.identity()
@@ -83,6 +85,10 @@ internal class ToolObservationSession(
     @Volatile var lastActionEndedAtElapsedMs: Long? = null
 
     val modelObservationSequence: Long? get() = currentModelObservationLease?.sequence
+    val usesSemanticObservation: Boolean
+        get() = currentModelObservationLease?.let {
+            it.reference == null && it.semanticFingerprint != null
+        } == true
 
     fun setActionTarget(targetX: Int?, targetY: Int?) {
         pendingActionTarget = ActionTarget(targetX, targetY)
@@ -133,7 +139,9 @@ internal class ToolObservationSession(
         val decisionCapturedAtElapsedMs: Long,
         val physicalFrameSize: Pair<Int, Int>?,
         val reference: ObservationPixelReference?,
-        val foregroundComponent: String?
+        val foregroundComponent: String?,
+        val semanticFingerprint: String?,
+        val foregroundPackage: String?
     ) {
         // Cache coordinates only. Each check obtains its own fresh colors from the backend.
         private val points by lazy { reference?.samples?.map { it.physicalX to it.physicalY } }
@@ -187,10 +195,14 @@ internal class ToolObservationSession(
             decisionCapturedAtElapsedMs = observation.capturedAtElapsedMs,
             physicalFrameSize = observation.physicalFrameSize,
             reference = captureObservationPixelReference(observation),
-            foregroundComponent = observation.foregroundComponent
+            foregroundComponent = observation.foregroundComponent,
+            semanticFingerprint = observation.semanticFingerprint,
+            foregroundPackage = observation.foregroundComponent?.substringBefore('/')
         )
-        rememberSurfaceFrame(observation.pixelReference, observation.foregroundComponent, observation.capturedAtElapsedMs)
-        currentModelObservationLease?.let(::startSurfaceSampling)
+        if (observation.pixelReference != null) {
+            rememberSurfaceFrame(observation.pixelReference, observation.foregroundComponent, observation.capturedAtElapsedMs)
+            currentModelObservationLease?.let(::startSurfaceSampling)
+        }
     }
 
     /**
@@ -297,6 +309,44 @@ internal class ToolObservationSession(
         }
 
         val lease = currentModelObservationLease ?: return unavailable("lease_missing")
+        if (lease.reference == null && lease.semanticFingerprint != null) {
+            val current = accessibilityReader.capture(execution, lease.foregroundPackage)
+                ?: return unavailable("semantic_observation_unavailable")
+            if (!hasCurrentModelObservationLease(execution)) {
+                return unavailable("lease_changed_during_capture")
+            }
+            val finishedAtElapsedMs = SystemClock.elapsedRealtime()
+            val elapsedMs = (finishedAtElapsedMs - startedAt).coerceAtLeast(0L)
+            val changed = current.fingerprint != lease.semanticFingerprint
+            val metrics = mapOf(
+                "pre_action_observation_check_ms" to elapsedMs,
+                "pre_action_observation_available" to 1L,
+                "pre_action_observation_channel_accessibility" to 1L,
+                "pre_action_observation_changed" to if (changed) 1L else 0L,
+                "pre_action_observation_changed_fraction_ppm" to if (changed) 1_000_000L else 0L,
+                "pre_action_observation_semantic_nodes" to current.nodes.size.toLong(),
+                "pre_action_observation_decision_captured_elapsed_ms" to lease.decisionCapturedAtElapsedMs,
+                "pre_action_observation_display_id" to lease.displayId.toLong(),
+                "pre_action_observation_rotation_degrees" to lease.rotationDegrees.toLong(),
+                "pre_action_observation_sequence" to lease.sequence
+            )
+            if (measureOnly) return PreActionObservationCheck(null, metrics, finishedAtElapsedMs)
+            if (changed && policy.preActionObservationMode == "enforce") {
+                return PreActionObservationCheck(
+                    ToolProtocolResult.notExecuted(
+                        code = "PRE_ACTION_OBSERVATION_CHANGED",
+                        retryable = true,
+                        details = buildJsonObject {
+                            put("observation_channel", JsonPrimitive("accessibility"))
+                            put("action_delivered", JsonPrimitive(false))
+                        }
+                    ),
+                    metrics,
+                    finishedAtElapsedMs
+                )
+            }
+            return PreActionObservationCheck(null, metrics, finishedAtElapsedMs)
+        }
         val reference = scrollCheckpoint?.reference ?: lease.reference ?: return unavailable("decision_frame_sampling_failed")
         val points = lease.pointsFor(reference)
         val currentSample = try {
@@ -674,7 +724,8 @@ internal class ToolObservationSession(
         includeImage: Boolean = true,
         producedAtMs: Long? = null,
         nativeFrame: DeviceScreenFrame,
-        lastTapMarker: Pair<Int, Int>? = null
+        lastTapMarker: Pair<Int, Int>? = null,
+        semanticFingerprint: String? = null
     ): Boolean {
         val frame = if (includeImage) {
             preparedFrame ?: prepareVisionFrame(nativeFrame, lastTapNormalized = lastTapMarker)
@@ -700,6 +751,7 @@ internal class ToolObservationSession(
             foregroundComponent = nativeFrame.foregroundComponent,
             modelImageBytes = if (includeImage) frame?.jpegBytes else null,
             nativeChangeSignature = if (includeImage) nativeFrame.changeSignature else null,
+            semanticFingerprint = semanticFingerprint,
             lastTapMarker = if (includeImage) lastTapMarker else null
         )
         if (frame != null) {
@@ -736,7 +788,30 @@ internal class ToolObservationSession(
             nativeVisualFingerprint = frame.nativeVisualFingerprint,
             foregroundComponent = frame.foregroundComponent,
             modelImageBytes = frame.modelImageBytes,
-            nativeChangeSignature = frame.nativeChangeSignature
+            nativeChangeSignature = frame.nativeChangeSignature,
+            semanticFingerprint = frame.semanticFingerprint
+        )
+    }
+
+    fun publishAccessibilitySnapshot(
+        token: ObservationEnvelopeStore.CaptureToken,
+        snapshot: com.droidance.core.agent.tools.AccessibilityScreenSnapshot
+    ): Boolean {
+        val size = snapshot.width to snapshot.height
+        return observationEnvelopeStore.publish(
+            token = token,
+            capturedAtElapsedMs = android.os.SystemClock.elapsedRealtime(),
+            imageBase64 = null,
+            mode = ObservationModes.ACCESSIBILITY,
+            frameScale = 1f,
+            frameSize = size,
+            physicalFrameSize = size,
+            frameOrigin = 0 to 0,
+            readableText = snapshot.readableText,
+            screenText = snapshot.modelOutput,
+            producedAtMs = snapshot.capturedAtMs,
+            foregroundComponent = snapshot.foregroundComponent,
+            semanticFingerprint = snapshot.fingerprint
         )
     }
 
@@ -789,6 +864,11 @@ internal class ToolObservationSession(
     suspend fun awaitRenderingSettled(section: String): VisualFrameSampler.Result {
         val policy = capturePolicy(section, live = coroutineContext[com.droidance.core.agent.LiveInput] != null)
         if (policy.initialWaitMs > 0) kotlinx.coroutines.delay(policy.initialWaitMs)
+        if (accessibilityReader.isEnabled()) {
+            captureAccessibilityObservation(waitBeforeFrameMs = 0L)?.let { (_, readiness) ->
+                return readiness
+            }
+        }
         return com.droidance.core.device.tools.VisualFrameSampler(
             capture = { deviceBackend.sampleScreen() }, elapsedMillis = { SystemClock.elapsedRealtime() })
             .sample(policy.timeoutMs, policy.intervalMs, policy.stableSamples, policy.pixelDelta,
@@ -842,6 +922,20 @@ internal class ToolObservationSession(
         onNativeFrame: (DeviceScreenFrame) -> Unit = {}): LocalActionEvidence.ObservationLite {
         val liveInput = coroutineContext[com.droidance.core.agent.LiveInput] != null
         val base = capturePolicy(section, live = liveInput)
+        // Semantic verification is useful for actions, but screenshot collection and drag
+        // grounding explicitly require native pixels and must retain the original pipeline.
+        if (section !in PIXEL_REQUIRED_CAPTURE_SECTIONS && accessibilityReader.isEnabled()) {
+            if (base.initialWaitMs > 0L) kotlinx.coroutines.delay(base.initialWaitMs.coerceAtMost(250L))
+            captureAccessibilityObservation(waitBeforeFrameMs)?.let { (observation, readiness) ->
+                onCapture()
+                onReadiness(readiness)
+                coroutineContext[ObservationTiming]?.apply {
+                    recordRendering(section, readiness)
+                    add("observation_channel_accessibility", 1)
+                }
+                return observation
+            }
+        }
         // Overlap the late/quiet-view probe with the next model inference on both main-screen and
         // virtual-space displays. Explicit waits and recovery after a discarded prediction still verify locally.
         val policy = if (priorFrame?.imageBase64 != null &&
@@ -932,6 +1026,32 @@ internal class ToolObservationSession(
         return stageReusablePostActionFrame(localActionVerifier.describeSnapshot(latest, visualFingerprint = fingerprint))
     }
 
+    private suspend fun captureAccessibilityObservation(
+        waitBeforeFrameMs: Long
+    ): Pair<LocalActionEvidence.ObservationLite, VisualFrameSampler.Result>? {
+        val execution = executionContextStore.current() ?: return null
+        if (!accessibilityReader.isEnabled()) return null
+        val startedAt = SystemClock.elapsedRealtime()
+        if (waitBeforeFrameMs > 0L) kotlinx.coroutines.delay(waitBeforeFrameMs.coerceAtMost(5_000L))
+        val expectedPackage = runCatching {
+            localActionVerifier.currentForegroundPackageForContext(execution)
+        }.getOrNull()
+        val snapshot = accessibilityReader.captureSettled(execution, expectedPackage) ?: return null
+        if (snapshot.readableText.isBlank()) return null
+        val observation = localActionVerifier.describeAccessibilitySnapshot(snapshot)
+        val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+        val readiness = VisualFrameSampler.Result(
+            stable = true,
+            captures = 2,
+            elapsedMs = elapsedMs,
+            diagnostics = mapOf(
+                "accessibility_channel" to 1L,
+                "accessibility_nodes" to snapshot.nodes.size.toLong()
+            )
+        )
+        return observation to readiness
+    }
+
     suspend fun captureSettledAutoFrame(waitBeforeFrameMs: Long = 0): DeviceScreenFrame? {
         captureSettledObservation(waitBeforeFrameMs)
         return consumeReusablePostActionFrame(deviceBackend.activeDisplayId)
@@ -961,6 +1081,10 @@ internal class ToolObservationSession(
 
     fun postActionReusableFrameTtlMs(): Long =
         ruleConfigManager.harnessPolicy().runtimeThresholds.postActionReusableFrameTtlMs
+
+    private companion object {
+        val PIXEL_REQUIRED_CAPTURE_SECTIONS = setOf("collection_capture_policy", "drag_capture_policy")
+    }
 }
 
 /** Neighborhood sizes, in units of pre_action_target_radius, tried for a structured target area. */

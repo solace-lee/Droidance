@@ -113,9 +113,15 @@ class ConversationTaskController @Inject constructor(
         }
 
     suspend fun steer(conversationId: String, request: TurnRequest): Boolean {
-        val tasks = _activeTasks.value[conversationId].orEmpty()
+        val tasks = activeTasks.value[conversationId].orEmpty()
         val target = tasks.firstOrNull { it.started } ?: tasks.firstOrNull() ?: return false
-        val active = submissions[target.turnId] ?: return false
+        val active = submissions[target.turnId]
+        if (active == null) {
+            // The UI process may have been recreated while the resident owner still holds this
+            // active Turn. Steering targets the owner's durable Turn directly in that case.
+            return runtime.remoteQueue &&
+                runtime.steerConversationInput(conversationId, target.turnId, request)
+        }
         active.ready.await()
         if (submissions[active.turnId] !== active) return false
         return runtime.steerConversationInput(conversationId, active.turnId, request)

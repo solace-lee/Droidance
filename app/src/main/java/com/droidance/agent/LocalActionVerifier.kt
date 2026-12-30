@@ -13,6 +13,7 @@ import com.droidance.core.agent.LocalActionEvidence.TextFingerprint
 import com.droidance.core.agent.LocalActionEvidence.ObservationLite
 import com.droidance.core.agent.LocalActionEvidence.ValidationResult
 import android.os.SystemClock
+import com.droidance.agent.device.AccessibilityScreenReader
 import com.droidance.core.device.agent.device.DisplaySnapshot
 import com.droidance.core.device.agent.device.DeviceBackend
 import com.droidance.core.agent.device.ExecutionContext
@@ -42,7 +43,8 @@ class LocalActionVerifier @Inject constructor(
     private val executionContextStore: ExecutionContextStore,
     private val sidecarBridge: VirtualSpaceSidecarBridge,
     private val ruleConfigManager: RuleConfigManager,
-    private val textFingerprint: ObservationTextFingerprint
+    private val textFingerprint: ObservationTextFingerprint,
+    private val accessibilityReader: AccessibilityScreenReader
 ) {
     private val lock = Any()
     private var lastNoProgressSignature: String? = null
@@ -62,11 +64,53 @@ class LocalActionVerifier @Inject constructor(
         preferLastFrame: Boolean = false,
         forceFresh: Boolean = false
     ): ObservationLite {
+        if (accessibilityReader.isEnabled()) {
+            val execution = executionContextStore.current()
+            if (execution != null) {
+                val expectedPackage = runCatching {
+                    currentForegroundPackageForContext(execution)
+                }.getOrNull()
+                val snapshot = accessibilityReader.capture(execution, expectedPackage)
+                if (snapshot != null && snapshot.readableText.isNotBlank()) {
+                    return describeAccessibilitySnapshot(snapshot, visibleText)
+                }
+            }
+        }
         val snapshot = captureDisplaySnapshot(
             preferLastFrame = preferLastFrame,
             forceFresh = forceFresh
         )
         return describeSnapshot(snapshot, visibleText)
+    }
+
+    fun describeAccessibilitySnapshot(
+        snapshot: com.droidance.core.agent.tools.AccessibilityScreenSnapshot,
+        visibleText: String = ""
+    ): ObservationLite {
+        val combinedText = listOf(visibleText, snapshot.readableText)
+            .filter(String::isNotBlank)
+            .joinToString("\n")
+        val screenHash = runCatching {
+            java.lang.Long.parseUnsignedLong(snapshot.fingerprint.take(16), 16)
+        }.getOrNull()
+        val foregroundPackage = snapshot.packageName
+        val execution = executionContextStore.current()
+        return ObservationLite(
+            screenHash = screenHash,
+            foregroundPackage = foregroundPackage,
+            visualFingerprint = null,
+            textFingerprint = combinedText.takeIf(String::isNotBlank)?.let(::buildTextFingerprint),
+            semanticState = ScreenSemanticState.from(
+                foregroundPackage = foregroundPackage,
+                foregroundActivityOrWindow = snapshot.foregroundComponent,
+                screenHash = screenHash,
+                screenStateText = combinedText.takeIf(String::isNotBlank)
+            ),
+            observationId = UUID.randomUUID().toString(),
+            backendSessionId = execution?.backendSessionId,
+            displayId = snapshot.displayId,
+            capturedAtMs = snapshot.capturedAtMs
+        )
     }
 
     suspend fun describeSnapshot(snapshot: DisplaySnapshot, visibleText: String = "",
