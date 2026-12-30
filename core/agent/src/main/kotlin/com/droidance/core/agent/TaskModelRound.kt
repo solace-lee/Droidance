@@ -1438,12 +1438,13 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
             return ModelRoundOutcome.Terminal(modelTimeoutTerminal(fullContent))
         }
         val providerFailure = e.providerHttpException()
+        val invalidCredential = e is com.droidance.core.model.llm.InvalidProviderCredentialException
         val imageInputRejected = streamRequestPlan.imageIncluded &&
             providerFailure?.category in setOf(
                 ProviderErrorCategory.IMAGE_UNSUPPORTED,
                 ProviderErrorCategory.IMAGE_INPUT_UNAVAILABLE
             )
-        val permanentError = providerFailure?.let { failure ->
+        val permanentError = invalidCredential || providerFailure?.let { failure ->
             imageInputRejected || failure.category in setOf(
                 ProviderErrorCategory.AUTHENTICATION,
                 ProviderErrorCategory.PERMISSION_DENIED,
@@ -1457,6 +1458,7 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
         val chatFormat = e as? com.droidance.core.model.llm.ChatCompletionsStreamFormatException
         val failureClass = when {
             incomplete?.outputLimitReached == true || chatFormat?.outputLimitReached == true -> "MODEL_OUTPUT_TRUNCATED"
+            invalidCredential -> "PROVIDER_CREDENTIAL_INVALID"
             incomplete != null || e is com.droidance.core.model.llm.OpenAIResponsesUnterminatedException ||
                 chatFormat != null ||
                 e is kotlinx.serialization.SerializationException -> "MODEL_RESPONSE_FORMAT"

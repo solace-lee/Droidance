@@ -12,6 +12,7 @@ import com.droidance.settings.endpointsFor
 import com.droidance.settings.providerAddressKey
 import com.droidance.settings.providerGroups
 import com.droidance.core.model.llm.ModelDiscoveryResult
+import com.droidance.core.model.llm.ProviderCredentialPolicy
 import com.droidance.core.model.llm.ProviderEndpoint
 import com.droidance.core.model.llm.ProviderModelDiscovery
 import com.droidance.core.model.llm.ProviderModelList
@@ -201,8 +202,9 @@ class ProviderEditViewModel @Inject constructor(
     }
 
     fun updateApiKey(key: String) {
-        _uiState.update { it.copy(apiKey = key) }
-        keyOrigin = urlOrigin(_uiState.value.baseUrl).takeIf { key.isNotBlank() }
+        val normalized = ProviderCredentialPolicy.normalize(key)
+        _uiState.update { it.copy(apiKey = normalized) }
+        keyOrigin = urlOrigin(_uiState.value.baseUrl).takeIf { normalized.isNotBlank() }
         updateModelSource()
     }
 
@@ -393,6 +395,7 @@ data class ProviderEditUiState(
             !hasSupportedUrl -> ProviderFormError.INVALID_URL
             transportKind == null -> ProviderFormError.PROTOCOL_REQUIRED
             apiKey.isBlank() -> ProviderFormError.KEY_REQUIRED
+            !ProviderCredentialPolicy.isValid(apiKey) -> ProviderFormError.INVALID_KEY
             models.all { it.isBlank() } -> ProviderFormError.MODEL_REQUIRED
             else -> null
         }
@@ -416,7 +419,7 @@ data class ProviderEditUiState(
         apiType = apiType,
         transportKind = transportKind,
         baseUrl = baseUrl.trim(),
-        apiKey = apiKey.trim(),
+        apiKey = ProviderCredentialPolicy.normalize(apiKey),
         models = models,
         defaultModel = defaultModel.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
         isEnabled = isEnabled,
@@ -434,7 +437,7 @@ internal fun ProviderConfig.toEditState(): ProviderEditUiState {
         apiType = apiType,
         transportKind = resolvedTransportOrNull(),
         baseUrl = baseUrl,
-        apiKey = apiKey,
+        apiKey = ProviderCredentialPolicy.normalize(apiKey),
         models = editableModels,
         defaultModel = defaultModel.takeIf { it in editableModels } ?: editableModels.firstOrNull().orEmpty(),
         isEnabled = isEnabled || apiKey.isBlank() || !isTransportConfigured(),
@@ -443,7 +446,7 @@ internal fun ProviderConfig.toEditState(): ProviderEditUiState {
 }
 
 enum class ProviderFormError {
-    NAME_REQUIRED, URL_REQUIRED, INVALID_URL, PROTOCOL_REQUIRED, KEY_REQUIRED, MODEL_REQUIRED
+    NAME_REQUIRED, URL_REQUIRED, INVALID_URL, PROTOCOL_REQUIRED, KEY_REQUIRED, INVALID_KEY, MODEL_REQUIRED
 }
 
 data class ProviderModelCatalogState(

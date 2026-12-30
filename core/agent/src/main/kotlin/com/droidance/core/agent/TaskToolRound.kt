@@ -338,9 +338,12 @@ internal suspend fun TaskTurnSession.runToolRound(modelRound: ModelRoundOutput):
             toolCall: ToolCall,
             binding: ToolBinding
         ): ToolExecutionResult {
-            suspend fun dispatch(): ToolExecutionResult = when (binding) {
-                ToolBinding.TURN_LOCAL -> toolExecutor.executeTurnLocal(toolCall)
-                ToolBinding.DEVICE_BOUND -> toolExecutor.execute(toolCall)
+            suspend fun dispatch(): ToolExecutionResult =
+                withContext(com.droidance.core.agent.tools.VisibleToolSurface(presentedToolNames)) {
+                    when (binding) {
+                        ToolBinding.TURN_LOCAL -> toolExecutor.executeTurnLocal(toolCall)
+                        ToolBinding.DEVICE_BOUND -> toolExecutor.execute(toolCall)
+                    }
             }
             suspend fun executeBoundTool(): ToolExecutionResult {
                 val member = screenSequenceMembers[toolCall.id]

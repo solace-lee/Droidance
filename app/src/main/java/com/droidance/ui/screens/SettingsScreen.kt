@@ -41,6 +41,7 @@ import com.droidance.ui.viewmodel.SettingsOverviewViewModel
 fun SettingsScreen(
     onNavigateBack: () -> Unit = {},
     onNavigateToProviders: () -> Unit = {},
+    onNavigateToWorkbench: () -> Unit = {},
     onNavigateToLiveSettings: () -> Unit = {},
     onNavigateToMemory: () -> Unit = {},
     onNavigateToDeviceExecution: () -> Unit = {},
@@ -113,6 +114,12 @@ fun SettingsScreen(
                             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                         icon = DroidanceIcons.Bolt,
                         onClick = onNavigateToDeviceExecution
+                    )
+                    SettingsHomeDivider()
+                    SettingsNavItem(
+                        title = stringResource(R.string.workbench_title),
+                        icon = DroidanceIcons.Code,
+                        onClick = onNavigateToWorkbench
                     )
                     SettingsHomeDivider()
                     SettingsNavItem(

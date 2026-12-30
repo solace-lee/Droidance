@@ -19,9 +19,14 @@ class WorkspaceToolHandler @Inject constructor(
     val taskWorkspace: com.droidance.core.agent.workspace.TaskWorkspace,
     private val programEvents: com.droidance.core.agent.event.AgentEventStore,
     private val ruleConfigManager: com.droidance.config.RuleConfigManager,
-    private val toolTurnServices: ToolTurnServices
+    private val toolTurnServices: ToolTurnServices,
+    private val codingWorkspace: com.droidance.coding.CodingWorkspaceService
 ) {
     fun registerAll(register: (Tool) -> Unit, toolHelp: (String) -> ToolDefinition?, sourceExists: (String) -> Boolean) {
+        register(CodingWorkspaceTool(
+            service = codingWorkspace,
+            description = { ruleConfigManager.readMarkdownSection("coding_workspace.md", "description") }
+        ))
         register(com.droidance.automation.AutomationTool(
             automationManager, automationStore,
             scope = { toolTurnServices.requireCurrent().sessionContext.let {

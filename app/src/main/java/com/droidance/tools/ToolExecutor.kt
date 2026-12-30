@@ -102,7 +102,9 @@ class ToolExecutor @Inject constructor(
     private val programBlobs: com.droidance.core.agent.blob.BlobStore,
     private val knowledgeTools: KnowledgeToolHandler,
     private val workspaceTools: WorkspaceToolHandler,
-    private val operationRecorder: com.droidance.agent.OperationRecorder
+    private val operationRecorder: com.droidance.agent.OperationRecorder,
+    private val subagentTool: SubagentTool,
+    private val mcpTool: McpTool
 ) : ScriptExecutionPort, com.droidance.core.agent.ports.ToolExecutorPort {
     override fun canOpenPublicLink(link: String): Boolean = runCatching {
         val uri = android.net.Uri.parse(link)
@@ -309,7 +311,13 @@ class ToolExecutor @Inject constructor(
         if (result.diagnosticCode != ToolRiskPolicy.CONFIRMATION_REQUIRED) return result
         val turn = toolTurnServices.requireCurrent()
         val scope = TurnEventScope(turn.sessionContext.threadId, turn.sessionContext.turnId)
-        return when (val response = turn.interaction.awaitHighRiskConfirmation(scope, toolCall.id, toolCall.name)) {
+        val confirmation = ToolRiskPolicy.pendingConfirmation(
+            scope = scope,
+            callId = toolCall.id,
+            toolName = toolCall.name,
+            arguments = toolCall.arguments
+        ) ?: return ToolProtocolResult.notExecuted("CONFIRMATION_CONTEXT_MISSING", retryable = false)
+        return when (val response = turn.interaction.awaitHighRiskConfirmation(scope, confirmation, toolCall.name)) {
             UserInteractionState.RESOLVED -> null
             UserInteractionState.CANCELED -> ToolProtocolResult.notExecuted("USER_CONTEXT_CHANGED", retryable = true)
             else -> ToolRiskPolicy.confirmationRejection(response)
@@ -476,12 +484,16 @@ class ToolExecutor @Inject constructor(
             )
         }
         return try {
+            val approvalOverride = if (toolCall.name == "mcp") {
+                mcpTool.approvalOverride(toolCall.arguments)
+            } else null
             val riskDecision = ToolRiskPolicy.assess(
                 toolName = toolCall.name,
                 arguments = toolCall.arguments,
                 policy = ruleConfigManager.harnessPolicy().toolSafety,
                 scope = TurnEventScope(turnBinding.sessionContext.threadId, turnBinding.sessionContext.turnId),
-                callId = eventToolCallId
+                callId = eventToolCallId,
+                approvalOverride = approvalOverride
             )
             if (!riskDecision.allowed) {
                 val rejection = checkNotNull(riskDecision.rejection)
@@ -947,6 +959,8 @@ class ToolExecutor @Inject constructor(
 
 
     private fun registerBuiltinTools() {
+        register(subagentTool)
+        register(mcpTool)
         workspaceTools.registerAll(::register, { toolRegistry.getTool(it)?.definition }, evidenceLedger::hasCompletionEvidence)
         val programTool = com.droidance.program.ProgramTool(
             context = context,
@@ -1172,7 +1186,12 @@ class ToolExecutor @Inject constructor(
                 )
             }
         )
-        knowledgeTools.registerAll(::register, programTool)
+        knowledgeTools.registerAll(
+            ::register,
+            programTool,
+            contentQueryService::query,
+            { toolRegistry.allTools().keys }
+        )
 
         MetaToolRegistrar(::register).registerAll()
         register(ReportResultTool { section -> ruleConfigManager.readMarkdownSection("agent_core.md", section) })

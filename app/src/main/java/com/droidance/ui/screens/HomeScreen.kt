@@ -67,6 +67,7 @@ import com.droidance.config.TokenUsageTotals
 import com.droidance.core.agent.UserInteractionKind
 import com.droidance.core.agent.UserInteractionState
 import com.droidance.core.agent.event.AgentEventProjectionFailureSnapshot
+import com.droidance.core.agent.templates.TaskTemplate
 import com.droidance.ui.mascot.MascotStage
 import com.droidance.ui.mascot.MascotMood
 import com.droidance.ui.components.FlatMarkdown
@@ -94,6 +95,7 @@ internal fun HomeScreen(
     onManageSkills: () -> Unit = {},
     onConfigureAgent: () -> Unit = {},
     onOpenVoiceSettings: () -> Unit = {},
+    onOpenTaskCockpit: (String, String) -> Unit = { _, _ -> },
     initialTurnId: String? = null,
     initialSkillId: String? = null,
     initialSkillDraft: Boolean = false,
@@ -107,6 +109,9 @@ internal fun HomeScreen(
         }
     }
     var hasDraft by remember { mutableStateOf(false) }
+    var templateManagerOpen by remember { mutableStateOf(false) }
+    var templateEditorRequest by remember { mutableStateOf<TaskTemplateEditorRequest?>(null) }
+    var templateToRun by remember { mutableStateOf<TaskTemplate?>(null) }
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val tokenUsage by viewModel.tokenUsage.collectAsStateWithLifecycle()
     val historyStatus by viewModel.historyStatus.collectAsStateWithLifecycle()
@@ -116,6 +121,7 @@ internal fun HomeScreen(
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
     val composerModels by viewModel.composerModels.collectAsStateWithLifecycle()
     val composerPreferences by viewModel.composerPreferences.collectAsStateWithLifecycle()
+    val templates by viewModel.templates.collectAsStateWithLifecycle()
     val activeTurnIds by viewModel.activeTurnIds.collectAsStateWithLifecycle()
     val queuedTurnIds by viewModel.queuedTurnIds.collectAsStateWithLifecycle()
     val canSteerQueued by viewModel.canSteerQueued.collectAsStateWithLifecycle()
@@ -166,6 +172,13 @@ internal fun HomeScreen(
     }
 
     val visibleMessages = remember(messages, queuedTurnIds) { messages.filterNot { it.turnId in queuedTurnIds } }
+    val recentTaskPrompts = remember(visibleMessages) {
+        visibleMessages.asReversed()
+            .filter { it.isUser && it.text.isNotBlank() }
+            .map { it.text.trim() }
+            .distinct()
+            .take(3)
+    }
     val retryableModelTurnId by viewModel.retryableModelTurnId.collectAsStateWithLifecycle(initialValue = null)
     val latestUserMessage = remember(messages) { messages.lastOrNull { it.isUser } }
     val latestAssistantId = remember(messages) { messages.lastOrNull { !it.isUser }?.messageId }
@@ -314,6 +327,11 @@ internal fun HomeScreen(
                             }
                         }
                         val ownsRetainedVirtualExecution = message.messageId == retainedViewerMessageId
+                        val templateSourcePrompt = if (!message.isUser && message.turnId != null) {
+                            messages.firstOrNull {
+                                it.isUser && it.turnId == message.turnId && it.text.isNotBlank()
+                            }?.text?.trim().orEmpty()
+                        } else ""
                         if (message.modelFailureNotice == null || message.text.isNotBlank() ||
                             turnPresentation?.hasDurablePresentation == true
                         ) ChatBubble(
@@ -351,7 +369,17 @@ internal fun HomeScreen(
                                 it.kind == UserInteractionKind.HIGH_RISK_CONFIRMATION && !message.isUser &&
                                     message.isCurrentSegment && message.turnId == it.turnId && !isQueued
                             },
-                            onToolConfirmation = viewModel::respondToToolConfirmation
+                            onToolConfirmation = viewModel::respondToToolConfirmation,
+                            onOpenTaskCockpit = {
+                                message.turnId?.let { onOpenTaskCockpit(viewModel.conversationId, it) }
+                            },
+                            canSaveTaskTemplate = templateSourcePrompt.isNotBlank(),
+                            onSaveTaskTemplate = {
+                                templateEditorRequest = TaskTemplateEditorRequest(
+                                    prompt = templateSourcePrompt,
+                                    template = null
+                                )
+                            }
                         )
                         val interruptedTurn = message.turnId?.takeIf {
                             !isProcessing && !message.isUser && message.isCurrentSegment &&
@@ -469,36 +497,59 @@ internal fun HomeScreen(
             // ====== 底部输入区域 ======
             DeviceConnectionNotice(state = connectionState, onClick = onConnectDevice)
             Box(Modifier.fillMaxWidth().onSizeChanged { composerHeightPx = it.height }) {
-                ChatInputBar(
-                    modelOptions = composerModels,
-                    preferences = composerPreferences,
-                    onOpenModelPicker = viewModel::refreshComposerModels,
-                    onModelSelected = viewModel::selectComposerModel,
-                    onDraftChanged = { hasDraft = it },
-                    conversationId = viewModel.conversationId,
-                    onConfigureAgent = onConfigureAgent,
-                    onOpenVoiceSettings = onOpenVoiceSettings,
-                    onError = viewModel::reportUiFailure,
-                    availableSkills = skills,
-                    initialText = viewModel.composerInitialText,
-                    initialSkillId = initialSkillId,
-                    initialSkillDraft = initialSkillDraft,
-                    onManageSkills = onManageSkills,
-                    isProcessing = isProcessing,
-                    isEnabled = threadProjectionFailure == null,
-                    queuedMessages = messages.filter { it.isUser && it.turnId in queuedTurnIds },
-                    canSteerQueued = canSteerQueued,
-                    onDeleteQueuedMessage = viewModel::deleteQueuedMessage,
-                    onSteerQueuedMessage = viewModel::steerQueuedMessage,
-                    onSendMessage = { text, mode, selected, main, speech ->
-                        scrollController.followLatest()
-                        viewModel.sendMessage(text, submissionMode = mode, requestedSkills = selected, mainScreen = main, speakReply = speech)
-                    },
-                    onSendImages = { text, uris, mode, selected, main, speech ->
-                        scrollController.followLatest()
-                        viewModel.sendMessageWithImages(text, uris, mode, selected, main, speech)
+                Column {
+                    ChatInputBar(
+                        modelOptions = composerModels,
+                        preferences = composerPreferences,
+                        onOpenModelPicker = viewModel::refreshComposerModels,
+                        onModelSelected = viewModel::selectComposerModel,
+                        onDraftChanged = { hasDraft = it },
+                        conversationId = viewModel.conversationId,
+                        onConfigureAgent = onConfigureAgent,
+                        onOpenVoiceSettings = onOpenVoiceSettings,
+                        onError = viewModel::reportUiFailure,
+                        availableSkills = skills,
+                        initialText = viewModel.composerInitialText,
+                        initialSkillId = initialSkillId,
+                        initialSkillDraft = initialSkillDraft,
+                        onManageSkills = onManageSkills,
+                        isProcessing = isProcessing,
+                        isEnabled = threadProjectionFailure == null,
+                        queuedMessages = messages.filter { it.isUser && it.turnId in queuedTurnIds },
+                        canSteerQueued = canSteerQueued,
+                        onDeleteQueuedMessage = viewModel::deleteQueuedMessage,
+                        onSteerQueuedMessage = viewModel::steerQueuedMessage,
+                        onSendMessage = { text, mode, selected, main, speech ->
+                            scrollController.followLatest()
+                            viewModel.sendMessage(text, submissionMode = mode, requestedSkills = selected, mainScreen = main, speakReply = speech)
+                        },
+                        onSendImages = { text, uris, mode, selected, main, speech ->
+                            scrollController.followLatest()
+                            viewModel.sendMessageWithImages(text, uris, mode, selected, main, speech)
+                        }
+                    )
+                    if (!isProcessing && !hasDraft && threadProjectionFailure == null &&
+                        (templates.isNotEmpty() || recentTaskPrompts.isNotEmpty() || messages.isEmpty())
+                    ) {
+                        QuickStartBar(
+                            templates = templates,
+                            recentPrompts = recentTaskPrompts,
+                            onRunTemplate = { template ->
+                                if (template.parameters.isEmpty()) {
+                                    scrollController.followLatest()
+                                    viewModel.runTemplate(template, emptyMap())
+                                } else {
+                                    templateToRun = template
+                                }
+                            },
+                            onRunRecent = { prompt ->
+                                scrollController.followLatest()
+                                viewModel.sendMessage(prompt)
+                            },
+                            onManage = { templateManagerOpen = true }
+                        )
                     }
-                )
+                }
             }
         }
 
@@ -511,7 +562,59 @@ internal fun HomeScreen(
             snackbar = { DroidanceSnackbar(it) }
         )
     }
+
+    templateEditorRequest?.let { request ->
+        TaskTemplateEditorDialog(
+            initialPrompt = request.prompt,
+            initialTemplate = request.template,
+            onDismiss = { templateEditorRequest = null },
+            onSave = { template ->
+                templateEditorRequest = null
+                viewModel.saveTemplate(template)
+            }
+        )
+    }
+    templateToRun?.let { template ->
+        TaskTemplateParameterDialog(
+            template = template,
+            onDismiss = { templateToRun = null },
+            onRun = { values ->
+                templateToRun = null
+                scrollController.followLatest()
+                viewModel.runTemplate(template, values)
+            }
+        )
+    }
+    if (templateManagerOpen) {
+        TaskTemplateManagerDialog(
+            templates = templates,
+            onDismiss = { templateManagerOpen = false },
+            onNew = {
+                templateEditorRequest = TaskTemplateEditorRequest(
+                    prompt = null,
+                    template = null
+                )
+            },
+            onEdit = { template ->
+                templateEditorRequest = TaskTemplateEditorRequest(
+                    prompt = null,
+                    template = template
+                )
+            },
+            onTogglePinned = { template ->
+                viewModel.setTemplatePinned(template.id, !template.pinned)
+            },
+            onDelete = { template ->
+                viewModel.deleteTemplate(template.id)
+            }
+        )
+    }
 }
+
+private data class TaskTemplateEditorRequest(
+    val prompt: String?,
+    val template: TaskTemplate?
+)
 
 @Composable
 private fun ThreadProjectionFailureNotice(

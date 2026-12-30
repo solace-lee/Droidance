@@ -156,6 +156,13 @@ internal fun AppDrawerContent(
                 modifier = Modifier.weight(1f)
             )
         }
+        DrawerNavChip(
+            icon = DroidanceIcons.Code,
+            label = stringResource(R.string.workbench_title),
+            selected = currentRoute == SubRoutes.WORKBENCH,
+            onClick = { navController.navigate(SubRoutes.WORKBENCH); onClose() },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+        )
 
         HorizontalDivider(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

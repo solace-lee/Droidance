@@ -49,7 +49,10 @@ class ProviderModelDiscovery(
             val builder = Request.Builder()
                 .url(root.newBuilder().addPathSegment("models").build())
                 .header("User-Agent", userAgent.trim().ifBlank { "Droidance" })
-            val key = apiKey.trim()
+            val key = ProviderCredentialPolicy.normalize(apiKey)
+            if (key.isNotEmpty() && !ProviderCredentialPolicy.isValid(key)) {
+                return ModelDiscoveryResult.Unavailable
+            }
             if (key.isNotBlank()) {
                 when (transport) {
                     com.droidance.core.model.llm.session.ModelTransport.GEMINI_NATIVE ->

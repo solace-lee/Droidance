@@ -3,6 +3,7 @@
 
 package com.droidance.core.model.llm.models
 
+import com.droidance.core.model.llm.ProviderCredentialPolicy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.net.URI
@@ -103,7 +104,7 @@ object ReasoningMetadata {
 
 /** Cache identity includes endpoint, authentication scope, adapter, and model. */
 fun reasoningProviderKey(config: ProviderConfig): String = MessageDigest.getInstance("SHA-256")
-    .digest(listOf(config.id, config.baseUrl.trim().trimEnd('/'), config.apiKey.trim(),
+    .digest(listOf(config.id, config.baseUrl.trim().trimEnd('/'), ProviderCredentialPolicy.normalize(config.apiKey),
         config.resolvedTransportOrNull()?.name.orEmpty(),
         (config.models + config.defaultModel).filter(String::isNotBlank).distinct().sorted().joinToString("\u001e"))
         .joinToString("\u001f").toByteArray()).joinToString("") { "%02x".format(it) }

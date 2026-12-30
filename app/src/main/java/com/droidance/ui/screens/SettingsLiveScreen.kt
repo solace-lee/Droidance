@@ -960,6 +960,7 @@ private fun LiveOverview(
             }
         }
     }
+    WakeWordSettingsSection()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

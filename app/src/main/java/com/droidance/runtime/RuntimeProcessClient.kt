@@ -8,6 +8,8 @@ import com.droidance.agent.AgentRuntime
 import com.droidance.agent.ManualTakeoverState
 import com.droidance.agent.device.RuntimeDriverBinderReceiver
 import com.droidance.core.agent.*
+import com.droidance.core.agent.safety.ToolApprovalScope
+import com.droidance.core.agent.safety.ToolCapability
 import com.droidance.core.agent.device.ExecutionSpace
 import com.droidance.core.device.agent.device.*
 import dagger.Lazy
@@ -348,7 +350,11 @@ class RuntimeProcessClient @Inject constructor(
                             it.getString("source")?.let(UserInteractionResponseSource::valueOf),
                             if (it.containsKey("resolved")) it.getLong("resolved") else null,
                             turnId = it.getString("turnId"),
-                            toolName = it.getString("toolName"))
+                            toolName = it.getString("toolName"),
+                            capability = it.getString("capability")?.let(ToolCapability::valueOf),
+                            approvalScope = it.getString("approvalScope")?.let(ToolApprovalScope::valueOf),
+                            actionSummary = it.getString("actionSummary"),
+                            irreversible = it.getBoolean("irreversible"))
                     }
                     usage.value = Json.decodeFromString(snapshot.getString("usage")!!)
                     turnUsage.value = Json.decodeFromString(snapshot.getString("turnUsage")!!)

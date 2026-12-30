@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 YBBLab -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="wake_word_default_phrase">贾维斯</string>
+    <string name="wake_word_title">语音唤醒</string>
+    <string name="wake_word_channel_description">保持离线语音唤醒麦克风运行</string>
+    <string name="wake_word_active">语音唤醒已开启</string>
+    <string name="wake_word_listening">正在监听唤醒词</string>
+    <string name="wake_word_capturing">请说出指令</string>
+    <string name="wake_word_processing">正在处理指令…</string>
+    <string name="wake_word_live_busy">实时语音进行中，稍后恢复监听</string>
+    <string name="wake_word_speech_missing">尚未配置语音识别</string>
+    <string name="wake_word_model_missing">尚未配置可用的 AI 模型</string>
+    <string name="wake_word_command_failed">指令未能完成</string>
+    <string name="wake_word_model_error">唤醒模型不可用</string>
+    <string name="wake_word_permission_missing">需要麦克风权限</string>
+    <string name="wake_word_status_running">离线监听中</string>
+    <string name="wake_word_status_off">已关闭</string>
+    <string name="wake_word_phrase_label">唤醒词</string>
+    <string name="wake_word_phrase_hint">贾维斯</string>
+    <string name="wake_word_phrase_help">支持中文或常用英文词，2–24 个字符</string>
+    <string name="wake_word_sensitivity">灵敏度</string>
+    <string name="wake_word_sensitivity_value">%1$d%%</string>
+    <string name="wake_word_apply">应用修改</string>
+    <string name="wake_word_save_enable">保存并启用</string>
+    <string name="wake_word_stop">停止监听</string>
+    <string name="wake_word_note">开启后通知栏会常驻显示麦克风状态。重启手机或被系统清理后，请从本页、快捷设置磁贴或常驻通知重新开启。唤醒后使用当前语音识别配置，离线识别请先下载 SenseVoice。</string>
+    <string name="wake_word_assistant_title">系统数字助手</string>
+    <string name="wake_word_assistant_detail">可让系统从锁屏或耳机按键优先唤起，具体能力取决于手机厂商。</string>
+    <string name="wake_word_assistant_granted">已设为系统数字助手</string>
+    <string name="wake_word_assistant_request">请求授权</string>
+    <string name="wake_word_error_empty">请输入唤醒词</string>
+    <string name="wake_word_error_too_short">唤醒词太短</string>
+    <string name="wake_word_error_too_long">唤醒词太长</string>
+    <string name="wake_word_error_character">仅支持中文、英文字母、空格、撇号和连字符</string>
+    <string name="wake_word_error_english">离线发音词库中没有这个英文词</string>
+    <string name="wake_word_error_sound">离线模型暂不支持这个发音</string>
+    <string name="wake_word_tile_listening">监听中</string>
+    <string name="wake_word_tile_permission">需要麦克风权限</string>
+    <string name="wake_word_tile_off">已关闭</string>
+</resources>

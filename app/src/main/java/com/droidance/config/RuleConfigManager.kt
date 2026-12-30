@@ -116,6 +116,9 @@ class RuleConfigManager @Inject constructor(
     }
 
     private fun validate() {
+        readMarkdownSection("self_model.md", "self_model")
+        readMarkdownSection("self_model.md", "knowledge_tool_description")
+        readMarkdownSection("self_model.md", "self_status_tool_description")
         harnessPolicy()
         harnessPrompts()
         publicFallbackDocument()

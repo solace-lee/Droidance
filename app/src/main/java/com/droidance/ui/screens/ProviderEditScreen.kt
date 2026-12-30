@@ -313,6 +313,11 @@ fun ProviderEditScreen(
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("sk-...") },
                     singleLine = true,
+                    isError = uiState.apiKey.isNotBlank() &&
+                        uiState.validationError == ProviderFormError.INVALID_KEY,
+                    supportingText = if (uiState.validationError == ProviderFormError.INVALID_KEY) {
+                        { Text(stringResource(R.string.provider_key_invalid)) }
+                    } else null,
                     visualTransformation = if (passwordVisible) {
                         VisualTransformation.None
                     } else {
@@ -585,5 +590,6 @@ private fun ProviderFormError.messageRes(): Int = when (this) {
     ProviderFormError.INVALID_URL -> R.string.provider_invalid_url
     ProviderFormError.PROTOCOL_REQUIRED -> R.string.provider_protocol_required
     ProviderFormError.KEY_REQUIRED -> R.string.provider_key_required
+    ProviderFormError.INVALID_KEY -> R.string.provider_key_invalid
     ProviderFormError.MODEL_REQUIRED -> R.string.provider_model_required
 }

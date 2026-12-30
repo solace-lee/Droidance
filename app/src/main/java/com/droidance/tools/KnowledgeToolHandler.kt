@@ -3,17 +3,27 @@
 
 package com.droidance.tools
 
+import android.content.Context
 import com.droidance.core.agent.tools.*
 import com.droidance.core.knowledge.tools.*
 import com.droidance.core.device.tools.*
 
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import com.droidance.core.agent.device.ExecutionContextStore
+import com.droidance.core.agent.event.ToolExecutionResult
+import com.droidance.knowledge.LocalDeviceKnowledgeRepository
+import com.droidance.settings.ProviderConfigManager
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Owns knowledge, memory and skill tools; execution facts still pass through ToolExecutor. */
 @Singleton
 class KnowledgeToolHandler @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     val skillEngine: com.droidance.core.knowledge.skill.SkillEngine,
     private val sessionIndex: com.droidance.memory.SessionIndex,
     private val experiences: com.droidance.memory.ExperienceRepository,
@@ -23,11 +33,55 @@ class KnowledgeToolHandler @Inject constructor(
     private val programEvents: com.droidance.core.agent.event.AgentEventStore,
     private val programBlobs: com.droidance.core.agent.blob.BlobStore,
     private val operationRecorder: com.droidance.agent.OperationRecorder,
-    private val executionContextStore: ExecutionContextStore
+    private val executionContextStore: ExecutionContextStore,
+    private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository,
+    private val providerConfigManager: ProviderConfigManager
 ) {
     fun installedVersions(packages: Set<String>) = experiences.installedVersions(packages)
 
-    fun registerAll(register: (Tool) -> Unit, programTool: com.droidance.program.ProgramTool) {
+    fun registerAll(
+        register: (Tool) -> Unit,
+        programTool: com.droidance.program.ProgramTool,
+        queryContent: suspend (String) -> ToolExecutionResult,
+        registeredTools: () -> Set<String>
+    ) {
+        register(SelfStatusTool(
+            context = appContext,
+            knowledgeRepository = deviceKnowledgeRepository,
+            memoryStore = durableMemoryStore,
+            skillEngine = skillEngine,
+            experienceCount = experiences::activeCount,
+            executionContextStore = executionContextStore,
+            registeredTools = registeredTools,
+            providerSummary = {
+                val config = providerConfigManager.getDefaultConfig()
+                if (config == null) buildJsonObject {
+                    put("configured", false)
+                } else buildJsonObject {
+                    put("configured", true)
+                    put("provider_name", config.name)
+                    put("model", providerConfigManager.getCurrentModel(config))
+                    put(
+                        "transport",
+                        config.resolvedTransportOrNull()?.name?.let(::JsonPrimitive) ?: JsonNull
+                    )
+                }
+            },
+            description = ruleConfigManager.readMarkdownSection("self_model.md", "self_status_tool_description")
+        ))
+        register(KnowledgeTool(
+            repository = deviceKnowledgeRepository,
+            description = ruleConfigManager.readMarkdownSection("self_model.md", "knowledge_tool_description"),
+            queryContent = queryContent,
+            scope = {
+                toolTurnServices.requireCurrent().sessionContext.let {
+                    com.droidance.core.agent.event.TurnEventScope(it.threadId, it.turnId)
+                }
+            },
+            callId = {
+                kotlin.coroutines.coroutineContext[ToolInvocation]?.callId
+            }
+        ))
         register(EffectCheckpointTool(programEvents, scope = {
             toolTurnServices.requireCurrent().sessionContext.let {
                 com.droidance.core.agent.event.TurnEventScope(it.threadId, it.turnId)

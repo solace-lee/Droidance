@@ -8,6 +8,23 @@ Record a notable change in `Unreleased` within the same pull request that implem
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-30
+
+- Add customizable offline voice wake words with the default phrase `贾维斯`, covering Chinese and common English phrases, a foreground listener, notification controls, a Quick Settings tile, and a system assistant-role request.
+- Normalize pasted provider API keys to one line, recover existing multiline credentials, and show a specific format error instead of reporting a model outage.
+
+## [0.6.1] - 2026-12-29
+
+- Add task-scoped capability approvals with one-time high-risk confirmation and a Workbench approval center.
+- Add local task evaluation, regression baselines, and structured device knowledge distillation with a review queue and duplicate merging.
+- Add persistent code projects with an editor, search, snapshots, recovery, and unified diff.
+- Add a Workbench with knowledge management, evaluation rules, code diff, MCP governance, and subagent run cards.
+- Add bounded subagents, per-tool MCP approval policies, a schema-driven MCP test bench, and task cockpit controls.
+- Add persistent task templates, parameterized quick start, recent-task reuse, and save-as-template from completed tasks.
+- Retain OpenCode Go support with the default `https://opencode.ai/zen/go/v1` endpoint.
+- Fix strict OpenAI-compatible gateways rejecting requests because the MCP tool's open arguments object omitted `properties`.
+- Add an agent-facing knowledge tool synchronized with Workbench, local contact import, and read-only self-status introspection backed by an explicit self-model.
+
 ## [0.6.0] - 2026-12-23
 
 - Add experimental Skydive live mode using WebRTC and Droidance's Shell sidecar (no MediaProjection prompt), with browser PKCE sign-in and Keystore-encrypted tokens. *Experimental: Android is not yet officially supported; avoid your primary account.*

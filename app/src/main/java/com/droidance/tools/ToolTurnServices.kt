@@ -35,7 +35,11 @@ fun interface ToolCompletionPort {
 }
 
 interface ToolInteractionPort {
-    suspend fun awaitHighRiskConfirmation(scope: TurnEventScope, callId: String, toolName: String): UserInteractionState
+    suspend fun awaitHighRiskConfirmation(
+        scope: TurnEventScope,
+        confirmation: ToolConfirmationPrompt,
+        toolName: String
+    ): UserInteractionState
     fun requestManualAssistance(reason: String, instruction: String?)
     suspend fun beginRuntimePermissionRequest(request: PendingPermissionRequest)
     suspend fun resolveRuntimePermissionRequest(request: PendingPermissionRequest, outcome: PermissionRequestOutcome)

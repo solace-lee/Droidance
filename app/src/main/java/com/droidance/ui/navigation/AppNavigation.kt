@@ -60,9 +60,11 @@ object SubRoutes {
     const val CHAT_NEW = "home/new-chat?threadId={threadId}&prompt={prompt}&autoSend={autoSend}&skillId={skillId}&skillDraft={skillDraft}"
     const val CHAT_ID = "home/chat/{conversationId}?turnId={turnId}"
     const val TASKS = "tasks"
+    const val TASK_COCKPIT = "tasks/cockpit/{threadId}/{turnId}"
     const val AUTOMATION_CREATE = "tasks/create?prompt={prompt}"
     const val SKILLS = "skills"
     const val SKILL_DETAIL = "skills/detail?key={key}"
+    const val WORKBENCH = "workbench"
     const val SETTINGS = "settings"
     const val PROVIDER_LIST = "settings/providers"
     const val SETTINGS_LIVE = "settings/live"
@@ -105,6 +107,9 @@ object SubRoutes {
     fun buildChatRoute(conversationId: String, turnId: String? = null): String =
         "home/chat/${Uri.encode(conversationId)}" +
             (turnId?.takeIf { it.isNotBlank() }?.let { "?turnId=${Uri.encode(it)}" } ?: "")
+
+    fun buildTaskCockpitRoute(threadId: String, turnId: String): String =
+        "tasks/cockpit/${Uri.encode(threadId)}/${Uri.encode(turnId)}"
 }
 
 private fun NavHostController.navigateToNewConversation(
@@ -300,6 +305,20 @@ fun AppNavigation(
                 )
             }
             composable(
+                route = SubRoutes.TASK_COCKPIT,
+                arguments = listOf(
+                    navArgument("threadId") { type = NavType.StringType },
+                    navArgument("turnId") { type = NavType.StringType }
+                )
+            ) {
+                TaskCockpitScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenConversation = { threadId, turnId ->
+                        navController.navigate(SubRoutes.buildChatRoute(threadId, turnId))
+                    }
+                )
+            }
+            composable(
                 route = SubRoutes.AUTOMATION_CREATE,
                 arguments = listOf(
                     navArgument("prompt") {
@@ -350,6 +369,7 @@ fun AppNavigation(
                 SettingsScreen(
                     onNavigateBack = { navController.popBackStack() },
                     onNavigateToProviders    = { navController.navigate(SubRoutes.PROVIDER_LIST) },
+                    onNavigateToWorkbench    = { navController.navigate(SubRoutes.WORKBENCH) },
                     onNavigateToLiveSettings   = { navController.navigate(SubRoutes.SETTINGS_LIVE) },
                     onNavigateToMemory     = { navController.navigate(SubRoutes.MEMORY) },
                     onNavigateToDeviceExecution = { navController.navigate(SubRoutes.SETTINGS_DEVICE_CAPABILITIES) },
@@ -358,6 +378,16 @@ fun AppNavigation(
                     onNavigateToLanguage = { navController.navigate(SubRoutes.SETTINGS_LANGUAGE) },
                     onNavigateToDataManagement = { navController.navigate(SubRoutes.SETTINGS_DATA_MANAGEMENT) },
                     onNavigateToAbout        = { navController.navigate(SubRoutes.SETTINGS_ABOUT) }
+                )
+            }
+
+            // ====== 智能体工作台 ======
+            composable(SubRoutes.WORKBENCH) {
+                WorkbenchScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenConversation = { threadId, turnId ->
+                        navController.navigate(SubRoutes.buildChatRoute(threadId, turnId))
+                    }
                 )
             }
 
@@ -490,6 +520,9 @@ fun AppNavigation(
                     onManageSkills = { navController.navigate(SubRoutes.SKILLS) },
                     onConfigureAgent = { navController.navigate(SubRoutes.PROVIDER_LIST) },
                     onOpenVoiceSettings = { navController.navigate(SubRoutes.SETTINGS_LIVE) },
+                    onOpenTaskCockpit = { threadId, turnId ->
+                        navController.navigate(SubRoutes.buildTaskCockpitRoute(threadId, turnId))
+                    },
                     initialSkillId = backStackEntry.arguments?.getString("skillId"),
                     initialSkillDraft = backStackEntry.arguments?.getBoolean("skillDraft") ?: false
                 )
@@ -512,7 +545,10 @@ fun AppNavigation(
                     onOpenSkill = { skill -> navController.navigate("skills/detail?key=${Uri.encode(skill.selectionKey)}") },
                     onManageSkills = { navController.navigate(SubRoutes.SKILLS) },
                     onConfigureAgent = { navController.navigate(SubRoutes.PROVIDER_LIST) },
-                    onOpenVoiceSettings = { navController.navigate(SubRoutes.SETTINGS_LIVE) }
+                    onOpenVoiceSettings = { navController.navigate(SubRoutes.SETTINGS_LIVE) },
+                    onOpenTaskCockpit = { threadId, turnId ->
+                        navController.navigate(SubRoutes.buildTaskCockpitRoute(threadId, turnId))
+                    }
                 )
             }
 

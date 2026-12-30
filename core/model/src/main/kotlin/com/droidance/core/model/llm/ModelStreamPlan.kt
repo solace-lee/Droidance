@@ -42,7 +42,7 @@ data class ModelStreamPlan(
                     "api_type=${config.apiType.name}"
                 ).joinToString("\u001f")
             )
-            val authScopeHash = sha256("${config.id}\u001f${config.apiKey.trim()}")
+            val authScopeHash = sha256("${config.id}\u001f${ProviderCredentialPolicy.normalize(config.apiKey)}")
             val providerSnapshotRef = sha256(
                 listOf(
                     config.id,

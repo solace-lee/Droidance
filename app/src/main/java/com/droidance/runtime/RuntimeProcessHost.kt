@@ -53,6 +53,7 @@ internal interface RuntimeOwnerEntryPoint {
     fun blobs(): com.droidance.core.agent.blob.BlobStore
     fun memoryDatabase(): com.droidance.core.persistence.memory.MemoryCandidateDatabase
     fun skills(): com.droidance.core.knowledge.skill.SkillEngine
+    fun knowledge(): com.droidance.knowledge.LocalDeviceKnowledgeRepository
 }
 
 /** Instantiates the existing single Agent graph in the resident shell process. */
@@ -378,6 +379,7 @@ object RuntimeProcessHost {
                 "backupExport" -> backupExport(values)
                 "backupRestore" -> backupRestore(values)
                 "file" -> managedFile(values)
+                "knowledge" -> knowledgeCommand(values)
                 "events" -> runBlocking { events.exchange(values.getString("operation")!!, values) }
                 "prepareContinuation" -> Bundle().apply {
                     val request = runBlocking {
@@ -400,7 +402,14 @@ object RuntimeProcessHost {
                 "pause" -> { runtime.togglePause(); Bundle() }
                 "resume" -> Bundle().apply { putBoolean("result", runtime.resumeManualTakeover()) }
                 "respondToHighRiskConfirmation" -> {
-                    runtime.respondToHighRiskConfirmation(requireNotNull(values.getString("requestId")), values.getBoolean("allow"))
+                    val decision = values.getString("decision")?.let {
+                        com.droidance.core.agent.safety.ToolApprovalDecision.valueOf(it)
+                    } ?: if (values.getBoolean("allow")) {
+                        com.droidance.core.agent.safety.ToolApprovalDecision.ALLOW_ONCE
+                    } else {
+                        com.droidance.core.agent.safety.ToolApprovalDecision.DENY
+                    }
+                    runtime.respondToHighRiskConfirmation(requireNotNull(values.getString("requestId")), decision)
                     Bundle()
                 }
                 "takeControl" -> Bundle().apply { putBoolean("result", runtime.beginManualTakeoverFromOverlay()) }
@@ -625,6 +634,66 @@ object RuntimeProcessHost {
             }
         }
 
+        private fun knowledgeCommand(args: Bundle): Bundle {
+            val repository = entry.knowledge()
+            val operation = requireNotNull(args.getString("operation"))
+            return runBlocking {
+                var recordJson: String? = null
+                var archivedCount = 0
+                when (operation) {
+                    "snapshot", "export" -> Unit
+                    "upsert" -> {
+                        val record = Json.decodeFromString<com.droidance.core.knowledge.device.DeviceKnowledgeRecord>(
+                            requireNotNull(args.getString("record"))
+                        )
+                        recordJson = Json.encodeToString(repository.upsert(record))
+                    }
+                    "import_contacts" -> {
+                        val records = Json.decodeFromString<List<com.droidance.core.knowledge.device.DeviceKnowledgeRecord>>(
+                            requireNotNull(args.getString("records"))
+                        )
+                        archivedCount = repository.importContacts(records).archivedCount
+                    }
+                    "verify" -> repository.verify(
+                        requireNotNull(args.getString("id")),
+                        args.getStringArrayList("evidence_refs").orEmpty()
+                    )
+                    "verify_all" -> repository.verifyAll(
+                        args.getStringArrayList("ids").orEmpty(),
+                        args.getStringArrayList("evidence_refs").orEmpty()
+                    )
+                    "mark_stale" -> repository.markStale(
+                        requireNotNull(args.getString("id")),
+                        args.getString("note")
+                    )
+                    "archive" -> repository.archive(
+                        requireNotNull(args.getString("id")),
+                        args.getString("note")
+                    )
+                    "reject" -> repository.reject(
+                        requireNotNull(args.getString("id")),
+                        requireNotNull(args.getString("reason"))
+                    )
+                    "merge" -> repository.merge(
+                        requireNotNull(args.getString("source_id")),
+                        requireNotNull(args.getString("target_id"))
+                    )
+                    "record_usage" -> repository.recordUsage(
+                        requireNotNull(args.getString("id")),
+                        args.getBoolean("succeeded")
+                    )
+                    "delete" -> repository.delete(requireNotNull(args.getString("id")))
+                    "replace" -> repository.replaceFromJson(requireNotNull(args.getString("content")))
+                    else -> error("Unsupported knowledge operation: $operation")
+                }
+                Bundle().apply {
+                    putString("state", repository.exportJson())
+                    recordJson?.let { putString("record", it) }
+                    putInt("archived", archivedCount)
+                }
+            }
+        }
+
         @Synchronized
         private fun submit(operation: String, values: Bundle, control: IBinder?): Bundle {
             val id = requireNotNull(values.getString("id"))
@@ -798,6 +867,10 @@ object RuntimeProcessHost {
                 putString("state", request.state.name); putString("source", request.responseSource?.name)
                 request.resolvedAtMs?.let { putLong("resolved", it) }
                 putString("turnId", request.turnId); putString("toolName", request.toolName)
+                request.capability?.let { putString("capability", it.name) }
+                request.approvalScope?.let { putString("approvalScope", it.name) }
+                request.actionSummary?.let { putString("actionSummary", it) }
+                putBoolean("irreversible", request.irreversible)
             }) }
             entry.virtualSpace().activeDisplayMetrics()?.let { metrics -> putBundle("display", Bundle().apply {
                 entry.virtualSpace().retainedExecution.value?.let { execution ->

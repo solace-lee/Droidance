@@ -13,6 +13,26 @@ tool_contracts:
     result_image_role: NONE
     sensitive_field_paths:
       - text
+  knowledge:
+    binding: TURN_LOCAL
+    effect: STATE_CHANGING
+    grounds_completion: false
+    label: tool.knowledge
+    category: SUPPORTING
+    result_image_role: NONE
+    sensitive_field_paths:
+      - query
+      - title
+      - summary
+      - facts
+  self_status:
+    binding: TURN_LOCAL
+    effect: READ_ONLY
+    grounds_completion: false
+    label: tool.self_status
+    category: DIAGNOSTIC
+    result_image_role: NONE
+    sensitive_field_paths: []
   automation:
     binding: TURN_LOCAL
     effect: STATE_CHANGING
@@ -32,6 +52,36 @@ tool_contracts:
     sensitive_field_paths:
       - code
       - stdin
+  code:
+    binding: TURN_LOCAL
+    effect: STATE_CHANGING
+    grounds_completion: false
+    label: tool.code
+    category: SUPPORTING
+    result_image_role: NONE
+    sensitive_field_paths:
+      - content
+      - old_text
+      - new_text
+  subagent:
+    binding: TURN_LOCAL
+    effect: READ_ONLY
+    grounds_completion: false
+    label: tool.subagent
+    category: SUPPORTING
+    result_image_role: NONE
+    sensitive_field_paths:
+      - task
+      - context
+  mcp:
+    binding: TURN_LOCAL
+    effect: STATE_CHANGING
+    grounds_completion: false
+    label: tool.mcp
+    category: SUPPORTING
+    result_image_role: NONE
+    sensitive_field_paths:
+      - arguments
   android_read:
     binding: DEVICE_BOUND
     effect: READ_ONLY

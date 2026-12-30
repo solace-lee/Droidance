@@ -10,6 +10,9 @@ import android.content.Context
 import com.droidance.ui.execution.PendingPermissionUiState
 import com.droidance.core.agent.UserInteractionRequest
 import com.droidance.core.agent.UserInteractionState
+import com.droidance.core.agent.safety.ToolApprovalDecision
+import com.droidance.core.agent.safety.ToolApprovalScope
+import com.droidance.core.agent.safety.ToolCapability
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -157,7 +160,8 @@ private fun EventStoreTaskCardBubble(
     pendingPermission: PendingPermissionUiState? = null,
     onRequestPermission: () -> Unit = {},
     toolConfirmation: UserInteractionRequest? = null,
-    onToolConfirmation: (String, Boolean) -> Unit = { _, _ -> }
+    onToolConfirmation: (String, ToolApprovalDecision) -> Unit = { _, _ -> },
+    onOpenTaskCockpit: () -> Unit = {}
 ) {
     val activity = presentation.activity
     val paused = isPaused || presentation.isPaused(isPaused)
@@ -255,7 +259,8 @@ private fun EventStoreTaskCardBubble(
                                 canExpand = hasTimeline,
                                 canOpenVirtualSpace = canOpenVirtualSpace,
                                 onOpenVirtualSpace = onOpenVirtualSpace,
-                                onStop = { if (!presentation.isTerminal) onStop() }
+                                onStop = { if (!presentation.isTerminal) onStop() },
+                                onOpenTaskCockpit = onOpenTaskCockpit
                             )
                         } else {
                             CompletedProcessStatusRow(
@@ -274,7 +279,8 @@ private fun EventStoreTaskCardBubble(
                                 recordCount = activity.operationCount,
                                 canExpand = hasTimeline,
                                 canOpenVirtualSpace = canOpenVirtualSpace,
-                                onOpenVirtualSpace = onOpenVirtualSpace
+                                onOpenVirtualSpace = onOpenVirtualSpace,
+                                onOpenTaskCockpit = onOpenTaskCockpit
                             )
                         }
                     }
@@ -657,30 +663,89 @@ private fun TakeoverStyleActionCard(
 @Composable
 internal fun ToolConfirmationActionBlock(
     request: UserInteractionRequest,
-    onResponse: (String, Boolean) -> Unit
+    onResponse: (String, ToolApprovalDecision) -> Unit
 ) {
+    val capabilityName = request.capability?.let { toolCapabilityName(it) }
     val title = when (request.state) {
-        UserInteractionState.PENDING -> stringResource(R.string.tool_confirmation_title, request.toolName.orEmpty())
+        UserInteractionState.PENDING -> when {
+            request.irreversible -> stringResource(R.string.tool_confirmation_irreversible_title)
+            capabilityName != null -> stringResource(R.string.tool_confirmation_capability_title, capabilityName)
+            else -> stringResource(R.string.tool_confirmation_title, request.toolName.orEmpty())
+        }
         UserInteractionState.DENIED -> stringResource(R.string.tool_confirmation_denied)
         UserInteractionState.EXPIRED -> stringResource(R.string.tool_confirmation_expired)
         else -> return
     }
+    val reason = if (request.state != UserInteractionState.PENDING) {
+        ""
+    } else {
+        buildList {
+            request.capability?.let { add(toolCapabilityReason(it)) }
+            request.actionSummary?.takeIf(String::isNotBlank)?.let {
+                add(stringResource(R.string.tool_confirmation_action_format, it))
+            }
+            if (isEmpty()) add(stringResource(R.string.tool_capability_generic_reason))
+        }.joinToString("\n")
+    }
+    val hint = when {
+        request.state != UserInteractionState.PENDING -> ""
+        request.irreversible -> stringResource(R.string.tool_confirmation_once_only_hint)
+        request.approvalScope == ToolApprovalScope.TASK -> stringResource(R.string.tool_confirmation_task_scope_hint)
+        else -> ""
+    }
     TakeoverStyleActionCard(
         title = title,
-        reason = if (request.state == UserInteractionState.PENDING) stringResource(R.string.tool_confirmation_reason) else ""
+        reason = reason,
+        hint = hint
     ) {
         if (request.state == UserInteractionState.PENDING) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                TextButton(onClick = { onResponse(request.requestId, false) }) {
+                TextButton(onClick = { onResponse(request.requestId, ToolApprovalDecision.DENY) }) {
                     Text(stringResource(R.string.tool_confirmation_deny))
                 }
-                Button(onClick = { onResponse(request.requestId, true) }) {
+                Button(onClick = { onResponse(request.requestId, ToolApprovalDecision.ALLOW_ONCE) }) {
                     Text(stringResource(R.string.tool_confirmation_allow_once))
+                }
+            }
+            if (request.approvalScope == ToolApprovalScope.TASK && !request.irreversible) {
+                TextButton(
+                    onClick = { onResponse(request.requestId, ToolApprovalDecision.ALLOW_FOR_TASK) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.tool_confirmation_allow_task))
                 }
             }
         }
     }
 }
+
+@Composable
+internal fun toolCapabilityName(capability: ToolCapability): String = stringResource(
+    when (capability) {
+        ToolCapability.SHELL -> R.string.tool_capability_shell
+        ToolCapability.CODE_EXECUTION -> R.string.tool_capability_code_execution
+        ToolCapability.AUTOMATION -> R.string.tool_capability_automation
+        ToolCapability.PERSONAL_DATA -> R.string.tool_capability_personal_data
+        ToolCapability.EXTERNAL_COMMUNICATION -> R.string.tool_capability_external_communication
+        ToolCapability.SYSTEM_SETTINGS -> R.string.tool_capability_system_settings
+        ToolCapability.NETWORK -> R.string.tool_capability_network
+        else -> R.string.tool_capability_generic
+    }
+)
+
+@Composable
+internal fun toolCapabilityReason(capability: ToolCapability): String = stringResource(
+    when (capability) {
+        ToolCapability.SHELL -> R.string.tool_capability_shell_reason
+        ToolCapability.CODE_EXECUTION -> R.string.tool_capability_code_execution_reason
+        ToolCapability.AUTOMATION -> R.string.tool_capability_automation_reason
+        ToolCapability.PERSONAL_DATA -> R.string.tool_capability_personal_data_reason
+        ToolCapability.EXTERNAL_COMMUNICATION -> R.string.tool_capability_external_communication_reason
+        ToolCapability.SYSTEM_SETTINGS -> R.string.tool_capability_system_settings_reason
+        ToolCapability.NETWORK -> R.string.tool_capability_network_reason
+        else -> R.string.tool_capability_generic_reason
+    }
+)
 
 @Composable
 private fun PermissionActionBlock(
@@ -874,7 +939,8 @@ private fun RunningProcessStatusRow(
     canExpand: Boolean,
     canOpenVirtualSpace: Boolean,
     onOpenVirtualSpace: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onOpenTaskCockpit: () -> Unit
 ) {
     val effectiveStatus = TaskCardStatus.valueOf(
         effectiveTaskStatusName(status.name, isPaused, isStreaming)
@@ -909,7 +975,8 @@ private fun RunningProcessStatusRow(
             ExecutionLogControls(
                 canOpenVirtualSpace = canOpenVirtualSpace,
                 onOpenVirtualSpace = onOpenVirtualSpace,
-                onStop = onStop
+                onStop = onStop,
+                onOpenTaskCockpit = onOpenTaskCockpit
             )
         }
     )
@@ -978,8 +1045,12 @@ private fun ExecutionLogDivider() {
 private fun ExecutionLogControls(
     canOpenVirtualSpace: Boolean,
     onOpenVirtualSpace: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onOpenTaskCockpit: (() -> Unit)? = null
 ) {
+    if (onOpenTaskCockpit != null) {
+        TaskCockpitOpenControl(onOpenTaskCockpit)
+    }
     if (canOpenVirtualSpace) {
         VirtualSpaceOpenControl(onOpenVirtualSpace)
     }
@@ -998,6 +1069,30 @@ private fun ExecutionLogControls(
                 ConversationActionGlyph(
                     iconRes = R.drawable.ic_conversation_stop,
                     contentDescription = stringResource(R.string.app_takeover_status_stop),
+                    modifier = Modifier.size(ExecutionControlGlyphSize)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskCockpitOpenControl(onOpenTaskCockpit: () -> Unit) {
+    IconButton(onClick = onOpenTaskCockpit, modifier = Modifier.size(ExecutionControlTouchSize)) {
+        Surface(
+            modifier = Modifier.size(ExecutionOpenControlSize),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f),
+            contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.10f)
+            )
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    DroidanceIcons.Checklist,
+                    contentDescription = stringResource(R.string.task_cockpit_title),
                     modifier = Modifier.size(ExecutionControlGlyphSize)
                 )
             }
@@ -1043,7 +1138,8 @@ private fun CompletedProcessStatusRow(
     recordCount: Int,
     canExpand: Boolean,
     canOpenVirtualSpace: Boolean,
-    onOpenVirtualSpace: () -> Unit
+    onOpenVirtualSpace: () -> Unit,
+    onOpenTaskCockpit: () -> Unit
 ) {
     val durationMs = computeProcessDurationMs(
         startedAtMs = startedAtMs,
@@ -1063,6 +1159,7 @@ private fun CompletedProcessStatusRow(
             ExecutionProcessSummary(processText, recordSummary)
         },
         controls = {
+            TaskCockpitOpenControl(onOpenTaskCockpit)
             if (canOpenVirtualSpace) {
                 VirtualSpaceOpenControl(onOpenVirtualSpace)
             }
@@ -1159,7 +1256,10 @@ internal fun ChatBubble(
     pendingPermission: PendingPermissionUiState? = null,
     onRequestPermission: () -> Unit = {},
     toolConfirmation: UserInteractionRequest? = null,
-    onToolConfirmation: (String, Boolean) -> Unit = { _, _ -> }
+    onToolConfirmation: (String, ToolApprovalDecision) -> Unit = { _, _ -> },
+    onOpenTaskCockpit: () -> Unit = {},
+    canSaveTaskTemplate: Boolean = false,
+    onSaveTaskTemplate: () -> Unit = {}
 ) {
     val clipboardManager = LocalClipboardManager.current
     val haptics = rememberAppHaptics()
@@ -1210,7 +1310,8 @@ internal fun ChatBubble(
                 pendingPermission = pendingPermission,
                 onRequestPermission = onRequestPermission,
                 toolConfirmation = toolConfirmation,
-                onToolConfirmation = onToolConfirmation
+                onToolConfirmation = onToolConfirmation,
+                onOpenTaskCockpit = onOpenTaskCockpit
             )
             if (copyText.isNotBlank() || tokenUsage != null) {
                 Row(
@@ -1241,6 +1342,9 @@ internal fun ChatBubble(
                                 )
                             }
                         }
+                    }
+                    if (canSaveTaskTemplate) {
+                        TemplateSaveButton(onSaveTaskTemplate)
                     }
                     if (!isStreaming && messageTimeText.isNotBlank()) {
                         Text(
@@ -1370,6 +1474,9 @@ internal fun ChatBubble(
                     }
                 }
             }
+            if (canSaveTaskTemplate) {
+                TemplateSaveButton(onSaveTaskTemplate)
+            }
             // 只在回复完成后(非 streaming)显示时间，执行过程中不显示。
             if (!isUser && !isThinking && !isStreaming && messageTimeText.isNotBlank()) {
                 Text(
@@ -1422,5 +1529,19 @@ private fun SimpleMessageBubble(
 private fun MessageCopyButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
         IconButton(onClick = onClick, modifier = Modifier.size(32.dp), content = content)
+    }
+}
+
+@Composable
+private fun TemplateSaveButton(onClick: () -> Unit) {
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
+            Icon(
+                DroidanceIcons.Sparkles,
+                contentDescription = stringResource(R.string.template_save_action),
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
+            )
+        }
     }
 }

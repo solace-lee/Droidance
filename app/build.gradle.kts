@@ -58,8 +58,8 @@ android {
         targetSdk = 35
         resourceConfigurations += listOf("en", "zh")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
-        versionCode = 23
-        versionName = "0.6.0"
+        versionCode = 25
+        versionName = "0.6.2"
 
         testInstrumentationRunner = providers.gradleProperty("droidanceTestRunner")
             .getOrElse("androidx.test.runner.AndroidJUnitRunner")
@@ -80,7 +80,7 @@ android {
         debug {
             isPseudoLocalesEnabled = true
             isMinifyEnabled = false
-            applicationIdSuffix = if (repositoryRegression) ".repositorytest" else ".debug"
+            applicationIdSuffix = if (repositoryRegression) ".repositorytest" else ".lab"
             manifestPlaceholders["repositoryBackgroundEnabled"] = !repositoryRegression
         }
     }
@@ -251,6 +251,7 @@ dependencies {
 
     // 协程
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.pinyin4j)
 
     // Markdown 渲染
     implementation(libs.markdown.renderer.m3)

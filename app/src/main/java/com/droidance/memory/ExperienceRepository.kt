@@ -38,6 +38,7 @@ class ExperienceRepository @Inject constructor(
     val storageFailed = MutableStateFlow(false)
     fun watch(offset: Int = 0) = dao.watch(30, offset)
     fun failures() = dao.failures(20)
+    suspend fun activeCount(): Int = dao.activeCount()
 
     fun resume(turnId: String? = null) {
         scope.launch(Dispatchers.IO) {

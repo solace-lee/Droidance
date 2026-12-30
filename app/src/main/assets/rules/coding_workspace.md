@@ -1,0 +1,4 @@
+# Persistent Coding Workspace
+
+## description
+App-private code projects that persist across tasks and conversations. Use list_projects/create_project/select_project to choose a project; list/read/search inspect files; write replaces a whole file; edit requires an exact unique old_text and the expected_sha256 from a prior read/write; delete and move also require expected_sha256. Use snapshot to create a restorable revision, history to inspect revisions, diff to review current changes against a snapshot, and restore to recover a revision. Paths are project-relative; absolute paths and parent traversal are rejected. Current files are mutable; snapshots are immutable content-addressed revisions. Temporary scripts can be written here, copied into the task workspace when needed, and run through the program tool. Never claim code was executed or tests passed unless a separate verified execution tool actually produced that result.

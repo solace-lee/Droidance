@@ -34,6 +34,7 @@ class AndroidAgentConfiguration @Inject constructor(
 internal fun buildOperatorSystemPrompt(readSection: (String, String) -> String, userLanguage: String,
     batchPolicy: ScreenActionBatchPolicy): String =
     (listOf("operator_behavior", "public_metadata", "output_language").map { "agent_core.md" to it } + listOf(
+        "self_model.md" to "self_model",
         "device_tools.md" to "device_inventory_contract",
         "completion_recovery.md" to "batch_contract",
         "completion_recovery.md" to "contract",

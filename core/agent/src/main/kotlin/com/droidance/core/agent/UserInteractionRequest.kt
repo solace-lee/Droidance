@@ -4,6 +4,8 @@
 package com.droidance.core.agent
 
 import com.droidance.core.agent.*
+import com.droidance.core.agent.safety.ToolApprovalScope
+import com.droidance.core.agent.safety.ToolCapability
 
 enum class UserInteractionKind {
     DEVICE_TAKEOVER,
@@ -35,5 +37,9 @@ data class UserInteractionRequest(
     val responseSource: UserInteractionResponseSource? = null,
     val resolvedAtMs: Long? = null,
     val turnId: String? = null,
-    val toolName: String? = null
+    val toolName: String? = null,
+    val capability: ToolCapability? = null,
+    val approvalScope: ToolApprovalScope? = null,
+    val actionSummary: String? = null,
+    val irreversible: Boolean = false
 )

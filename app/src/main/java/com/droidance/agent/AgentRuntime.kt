@@ -28,6 +28,13 @@ import com.droidance.agent.device.VirtualSpaceManager
 import com.droidance.core.agent.event.AgentEventStore
 import com.droidance.core.agent.event.ConversationEntryKind
 import com.droidance.core.agent.event.TurnEventScope
+import com.droidance.core.agent.safety.ToolApprovalDecision
+import com.droidance.core.agent.safety.ToolApprovalScope
+import com.droidance.core.agent.safety.ToolCapability
+import com.droidance.core.agent.evaluation.TaskEvaluationTraceProjector
+import com.droidance.core.agent.evaluation.RUNTIME_HEALTH_CASE_ID
+import com.droidance.evaluation.LocalEvaluationRepository
+import com.droidance.knowledge.LocalDeviceKnowledgeRepository
 import com.droidance.config.RuleConfigManager
 import com.droidance.core.model.llm.LLMRouter
 import com.droidance.core.model.llm.models.*
@@ -114,7 +121,9 @@ class AgentRuntime @Inject constructor(
     private val foregroundState: AppForegroundState,
     private val adbLifecycleGate: com.droidance.core.device.air.AdbLifecycleGate,
     private val foregroundHost: ForegroundExecutionHost,
-    private val processClient: com.droidance.runtime.RuntimeProcessClient
+    private val processClient: com.droidance.runtime.RuntimeProcessClient,
+    private val evaluationRepository: LocalEvaluationRepository,
+    private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository
 ) : ToolInteractionPort, ConversationTaskRuntime {
     override val remoteQueue: Boolean get() = !processClient.isOwner
     override val remoteTasks get() = processClient.queuedTasks.takeUnless { processClient.isOwner }
@@ -378,18 +387,23 @@ class AgentRuntime @Inject constructor(
 
     override suspend fun awaitHighRiskConfirmation(
         scope: TurnEventScope,
-        callId: String,
+        confirmation: com.droidance.tools.ToolConfirmationPrompt,
         toolName: String
     ): UserInteractionState {
+        val callId = confirmation.callId
         val active = activeDurableTurn?.takeIf { it.scope == scope } ?: return UserInteractionState.CANCELED
         val request = UserInteractionRequest(
             requestId = callId,
             conversationId = scope.threadId,
             kind = UserInteractionKind.HIGH_RISK_CONFIRMATION,
-            reason = "",
+            reason = confirmation.reason,
             requestedAtMs = System.currentTimeMillis(),
             turnId = scope.turnId,
-            toolName = toolName
+            toolName = toolName,
+            capability = confirmation.capability,
+            approvalScope = confirmation.approvalScope,
+            actionSummary = confirmation.actionSummary,
+            irreversible = confirmation.irreversible
         )
         val waitingText = runtimeStatusText(R.string.tool_confirmation_waiting)
         synchronized(this) {
@@ -416,7 +430,7 @@ class AgentRuntime @Inject constructor(
             val response = withTimeoutOrNull(remainingMs) {
                 _userInteractionRequest.first { it?.requestId != callId || it.state != UserInteractionState.PENDING }
             }?.takeIf { it.requestId == callId }?.state
-                ?: finishHighRiskConfirmation(scope, callId, allow = null)
+                ?: finishHighRiskConfirmation(scope, callId, decision = null)
                 ?: UserInteractionState.CANCELED
             agentTurnLedger.resumeFromUser(active, callId)
             return if (pendingUserSteer.value) UserInteractionState.CANCELED else response
@@ -437,30 +451,34 @@ class AgentRuntime @Inject constructor(
         }
     }
 
-    fun respondToHighRiskConfirmation(requestId: String, allow: Boolean) {
+    fun respondToHighRiskConfirmation(requestId: String, decision: ToolApprovalDecision) {
         if (!processClient.isOwner) {
             processClient.send("respondToHighRiskConfirmation", android.os.Bundle().apply {
                 putString("requestId", requestId)
-                putBoolean("allow", allow)
+                putString("decision", decision.name)
             })
             return
         }
         val scope = activeDurableTurn?.scope ?: return
-        finishHighRiskConfirmation(scope, requestId, allow)
+        finishHighRiskConfirmation(scope, requestId, decision)
     }
 
     @Synchronized
-    private fun finishHighRiskConfirmation(scope: TurnEventScope, requestId: String, allow: Boolean?): UserInteractionState? {
+    private fun finishHighRiskConfirmation(
+        scope: TurnEventScope,
+        requestId: String,
+        decision: ToolApprovalDecision?
+    ): UserInteractionState? {
         if (activeDurableTurn?.scope != scope || cancelRequested) return null
         val request = _userInteractionRequest.value?.takeIf {
             it.kind == UserInteractionKind.HIGH_RISK_CONFIRMATION && it.requestId == requestId &&
                 it.turnId == scope.turnId && it.conversationId == scope.threadId
         } ?: return null
         if (request.state != UserInteractionState.PENDING) return request.state
-        val state = ToolRiskPolicy.respondToConfirmation(scope, requestId, allow) ?: UserInteractionState.CANCELED
+        val state = ToolRiskPolicy.respondToConfirmation(scope, requestId, decision) ?: UserInteractionState.CANCELED
         _userInteractionRequest.value = request.copy(
             state = state,
-            responseSource = if (state == UserInteractionState.EXPIRED || allow == null) {
+            responseSource = if (state == UserInteractionState.EXPIRED || decision == null) {
                 UserInteractionResponseSource.RUNTIME
             } else UserInteractionResponseSource.LOCAL_DEVICE,
             resolvedAtMs = System.currentTimeMillis()
@@ -1342,11 +1360,27 @@ class AgentRuntime @Inject constructor(
                     val selectedContext = knowledge.selectedSkillContext(taskSession.context,
                         request.requestedSkills, ruleConfigManager.harnessPolicy().memoryContext.skillCatalogMaxChars,
                         request.requestId)
+                    val knowledgePolicy = ruleConfigManager.harnessPolicy().memoryContext
+                    val deviceKnowledgeContext = runCatching {
+                        deviceKnowledgeRepository.retrieveForTask(
+                            threadId = taskSession.durableTurn.scope.threadId,
+                            turnId = taskSession.durableTurn.scope.turnId,
+                            query = request.rawText,
+                            maxItems = knowledgePolicy.deviceKnowledgeMaxItems,
+                            maxChars = knowledgePolicy.deviceKnowledgeMaxChars,
+                            minScore = knowledgePolicy.deviceKnowledgeMinScore
+                        ).text
+                    }.onFailure { error ->
+                        debugLogManager.appendEvent(
+                            "Device knowledge retrieval failed: ${error.javaClass.simpleName}"
+                        )
+                    }.getOrDefault("")
                     operatorTurnContext(
                         executionStrategy = frozenExecutionStrategy,
                         availableCapabilities = taskSession.durableTurn.stablePrefix.tools.map { it.name }.toSet(),
                         query = request.rawText,
                         selectedSkillContext = selectedContext,
+                        deviceKnowledgeContext = deviceKnowledgeContext,
                         live = onStreamContent is LiveVoiceStream && request.executionSpace == ExecutionSpace.MAIN_SCREEN
                     )
                 } catch (error: Exception) {
@@ -1935,6 +1969,7 @@ host = object : com.droidance.core.agent.TurnHost {
         availableCapabilities: Set<String>,
         query: String,
         selectedSkillContext: String,
+        deviceKnowledgeContext: String = "",
         live: Boolean = false
     ): OperatorTurnContext {
         val memoryPolicy = ruleConfigManager.harnessPolicy().memoryContext
@@ -1952,6 +1987,7 @@ host = object : com.droidance.core.agent.TurnHost {
             skillGuide,
             selectedSkillContext,
             knowledge.skillEngine.catalogContext(availableCapabilities, catalogLimit, query, compact = live),
+            deviceKnowledgeContext,
             envGuide +
                 "\nconfigured_mode=${executionStrategy.selection.effectiveMode}; configured_space=${executionStrategy.spaceSelection.effectiveSpace}",
             timeLine
@@ -1976,6 +2012,23 @@ host = object : com.droidance.core.agent.TurnHost {
                     durableTurn?.scope?.let { source ->
                         knowledge.skillReflectionQueue.enqueue(source.threadId, source.turnId)
                         scheduleSkillDraft(com.droidance.core.knowledge.skill.SkillReflectionQueue.Source(source.threadId, source.turnId))
+                    }
+                }
+                durableTurn?.scope?.let { scope ->
+                    runCatching {
+                        val events = eventStore.eventsForTurn(scope.turnId)
+                        val trace = TaskEvaluationTraceProjector.project(events, scope.threadId, scope.turnId)
+                            ?: return@runCatching
+                        val results = evaluationRepository.recordTrace(trace)
+                        val healthPassed = results.firstOrNull { it.caseId == RUNTIME_HEALTH_CASE_ID }?.passed == true
+                        deviceKnowledgeRepository.finalizeTaskKnowledge(
+                            trace = trace,
+                            runtimeHealthPassed = healthPassed
+                        )
+                    }.onFailure { error ->
+                        debugLogManager.appendEvent(
+                            "Local task evaluation failed: ${error.javaClass.simpleName}"
+                        )
                     }
                 }
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }

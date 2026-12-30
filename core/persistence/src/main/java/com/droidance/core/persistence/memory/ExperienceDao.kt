@@ -37,6 +37,8 @@ abstract class ExperienceDao {
     abstract fun failures(limit: Int): Flow<List<ExperienceReceiptEntity>>
     @Query("SELECT * FROM experience_receipts WHERE `key` = :key") abstract suspend fun receipt(key: String): ExperienceReceiptEntity?
     @Query("SELECT COALESCE(SUM(revision), 0) FROM experiences") abstract suspend fun clock(): Long
+    @Query("SELECT COUNT(*) FROM experiences WHERE enabled = 1 AND deleted = 0")
+    abstract suspend fun activeCount(): Int
     @Query("SELECT e.*, s.tokens AS searchTokens FROM experiences e JOIN experience_search s ON e.id = s.id WHERE s.tokens MATCH :query AND e.enabled = 1 AND e.deleted = 0 ORDER BY e.updatedAt DESC, e.id LIMIT :limit")
     abstract suspend fun match(query: String, limit: Int): List<ExperienceSearchHit>
     @Query("SELECT * FROM experiences WHERE deleted = 0") abstract suspend fun indexed(): List<ExperienceEntity>

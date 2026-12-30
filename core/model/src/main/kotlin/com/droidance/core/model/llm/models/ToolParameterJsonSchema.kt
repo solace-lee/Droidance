@@ -29,7 +29,8 @@ fun ToolParameter.toJsonSchema(): JsonObject = buildJsonObject {
     } else if (type == "array") {
         put("items", buildJsonObject { put("type", "string") })
     }
-    properties?.let { nested ->
+    val nestedSchema = properties ?: if (type == "object") emptyMap() else null
+    nestedSchema?.let { nested ->
         put(
             "properties",
             JsonObject(nested.toSortedMap().mapValues { (_, parameter) -> parameter.toJsonSchema() })

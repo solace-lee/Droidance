@@ -20,10 +20,14 @@ import com.droidance.core.device.permission.PermissionBroker
 import com.droidance.ui.execution.PendingPermissionUiState
 import com.droidance.agent.AgentRuntime
 import com.droidance.core.agent.UserInteractionRequest
+import com.droidance.core.agent.safety.ToolApprovalDecision
 import com.droidance.core.agent.AgentState
 import com.droidance.core.agent.PublicAssistantText
 import com.droidance.core.agent.TurnRequest
 import com.droidance.core.agent.MessageSource
+import com.droidance.core.agent.templates.TaskTemplate
+import com.droidance.core.agent.templates.TaskTemplateReducer
+import com.droidance.templates.LocalTaskTemplateRepository
 import com.droidance.agent.ConversationSubmissionMode
 import com.droidance.core.agent.device.ExecutionSpace
 import com.droidance.core.model.llm.ModelStreamPlan
@@ -91,7 +95,8 @@ class HomeViewModel @Inject constructor(
     private val history: ConversationHistoryRepository,
     private val displayCache: ConversationDisplayCache,
     private val navigationPresentation: com.droidance.ui.navigation.StartupNavigationStore,
-    private val savedStateHandle: SavedStateHandle
+    private val savedStateHandle: SavedStateHandle,
+    private val taskTemplateRepository: LocalTaskTemplateRepository
 ) : ViewModel() {
     private val displayGeneration = displayCache.generation()
     val runtimeConnection = runtimeClient.connectionState
@@ -118,6 +123,13 @@ class HomeViewModel @Inject constructor(
         composerSettingsRepository.read(), _composerModels.value
     ))
     val composerPreferences: StateFlow<ComposerPreferences> = _composerPreferences
+    val templates: StateFlow<List<TaskTemplate>> = taskTemplateRepository.state
+        .map { it.templates }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            taskTemplateRepository.state.value.templates
+        )
 
     fun refreshComposerModels() {
         _composerModels.value = composerModelOptions(providerConfigManager.getEnabledConfigs(), providerConfigManager.presets)
@@ -246,15 +258,60 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun respondToToolConfirmation(requestId: String, allow: Boolean) {
+    fun respondToToolConfirmation(requestId: String, decision: ToolApprovalDecision) {
         if (_userInteraction.value?.requestId == requestId) {
-            agentRuntime.respondToHighRiskConfirmation(requestId, allow)
+            agentRuntime.respondToHighRiskConfirmation(requestId, decision)
         }
     }
 
     /** 停止当前任务。 */
     fun stopTask() {
         conversationTasks.stop(conversationId, origin = "chat_stop")
+    }
+
+    fun saveTemplate(template: TaskTemplate) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { taskTemplateRepository.upsert(template) }
+                .onFailure { error ->
+                    _errorEvent.tryEmit(
+                        ContextCompat.getContextForLanguage(context).getString(
+                            R.string.template_save_failed,
+                            error.message.orEmpty().take(120)
+                        )
+                    )
+                }
+        }
+    }
+
+    fun deleteTemplate(templateId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { taskTemplateRepository.delete(templateId) }
+        }
+    }
+
+    fun setTemplatePinned(templateId: String, pinned: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { taskTemplateRepository.setPinned(templateId, pinned) }
+        }
+    }
+
+    fun runTemplate(template: TaskTemplate, values: Map<String, String>): Boolean {
+        val prompt = TaskTemplateReducer.render(template, values).getOrElse { error ->
+            _errorEvent.tryEmit(
+                ContextCompat.getContextForLanguage(context).getString(
+                    R.string.template_run_invalid,
+                    error.message.orEmpty().take(120)
+                )
+            )
+            return false
+        }
+        val accepted = sendMessage(prompt)
+        if (accepted) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { taskTemplateRepository.recordUse(template.id) }
+            }
+        }
+        return accepted
     }
 
     fun openVirtualSpaceViewer(owner: com.droidance.agent.device.RetainedVirtualExecution?) {

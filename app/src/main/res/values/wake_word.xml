@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-FileCopyrightText: 2026 YBBLab -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="wake_word_default_phrase">贾维斯</string>
+    <string name="wake_word_title">Voice wake word</string>
+    <string name="wake_word_channel_description">Keeps the offline wake-word microphone active</string>
+    <string name="wake_word_active">Voice wake word is on</string>
+    <string name="wake_word_listening">Listening for the wake word</string>
+    <string name="wake_word_capturing">Listening for your command</string>
+    <string name="wake_word_processing">Processing your command…</string>
+    <string name="wake_word_live_busy">Live voice is active; listening will resume shortly</string>
+    <string name="wake_word_speech_missing">Speech recognition is not configured</string>
+    <string name="wake_word_model_missing">No AI model is configured</string>
+    <string name="wake_word_command_failed">The command could not be completed</string>
+    <string name="wake_word_model_error">Wake word model is unavailable</string>
+    <string name="wake_word_permission_missing">Microphone permission is required</string>
+    <string name="wake_word_status_running">Listening offline</string>
+    <string name="wake_word_status_off">Off</string>
+    <string name="wake_word_phrase_label">Wake phrase</string>
+    <string name="wake_word_phrase_hint">贾维斯</string>
+    <string name="wake_word_phrase_help">Chinese or common English words, 2–24 characters</string>
+    <string name="wake_word_sensitivity">Sensitivity</string>
+    <string name="wake_word_sensitivity_value">%1$d%%</string>
+    <string name="wake_word_apply">Apply changes</string>
+    <string name="wake_word_save_enable">Save and enable</string>
+    <string name="wake_word_stop">Stop listening</string>
+    <string name="wake_word_note">A persistent notification shows when the microphone is listening. After a restart or system cleanup, enable it again from here, the Quick Settings tile, or the notification. Commands use the current speech recognition setting; for offline recognition, install SenseVoice first.</string>
+    <string name="wake_word_assistant_title">System digital assistant</string>
+    <string name="wake_word_assistant_detail">May let the system launch from the lock screen or headset controls; availability depends on the manufacturer.</string>
+    <string name="wake_word_assistant_granted">This app is set as a system digital assistant</string>
+    <string name="wake_word_assistant_request">Request</string>
+    <string name="wake_word_error_empty">Enter a wake phrase</string>
+    <string name="wake_word_error_too_short">The wake phrase is too short</string>
+    <string name="wake_word_error_too_long">The wake phrase is too long</string>
+    <string name="wake_word_error_character">Only Chinese characters, English letters, spaces, apostrophes, and hyphens are supported</string>
+    <string name="wake_word_error_english">This English word is not in the offline pronunciation vocabulary</string>
+    <string name="wake_word_error_sound">This pronunciation is not supported by the offline model</string>
+    <string name="wake_word_tile_listening">Listening</string>
+    <string name="wake_word_tile_permission">Microphone permission required</string>
+    <string name="wake_word_tile_off">Off</string>
+</resources>

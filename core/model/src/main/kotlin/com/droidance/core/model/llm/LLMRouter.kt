@@ -848,6 +848,7 @@ class LLMRouter(
         reasoningParameter: ReasoningParameter = ReasoningParameter.REASONING_EFFORT,
         forceDefaultReasoning: Boolean = false
     ): Flow<LLMStreamEvent> = flow {
+        val credential = ProviderCredentialPolicy.requireValid(apiKey)
         val requestJson = buildRequestJson(
             messages = messages,
             model = model,
@@ -866,15 +867,15 @@ class LLMRouter(
             .url(endpointUrl)
             .addHeader("Content-Type", "application/json")
 
-        if (apiKey.isNotBlank()) {
-            requestBuilder.addHeader("Authorization", "Bearer $apiKey")
+        if (credential.isNotEmpty()) {
+            requestBuilder.addHeader("Authorization", "Bearer $credential")
         }
 
         requestBuilder.post(
             requestJson.toString().toRequestBody("application/json".toMediaType())
         )
 
-        val redactor = TransportDiagnosticRedactor(apiKey)
+        val redactor = TransportDiagnosticRedactor(credential)
         val exchange = diagnostics.openExchange(coroutineContext[ModelDiagnosticScope], providerName, model,
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
@@ -1151,6 +1152,7 @@ class LLMRouter(
         forceDefaultReasoning: Boolean = false,
         extraFields: kotlinx.serialization.json.JsonObject = ProviderRequestFields.EMPTY
     ): Flow<LLMStreamEvent> = flow {
+        val credential = ProviderCredentialPolicy.requireValid(apiKey)
         val requestJson = OpenAIResponsesProtocol.buildRequest(
             model = model,
             messages = messages,
@@ -1179,10 +1181,10 @@ class LLMRouter(
         val requestBuilder = Request.Builder()
             .url(endpointUrl)
             .addHeader("Content-Type", "application/json")
-        if (apiKey.isNotBlank()) requestBuilder.addHeader("Authorization", "Bearer $apiKey")
+        if (credential.isNotEmpty()) requestBuilder.addHeader("Authorization", "Bearer $credential")
         requestBuilder.post(requestJson.toString().toRequestBody("application/json".toMediaType()))
 
-        val redactor = TransportDiagnosticRedactor(apiKey)
+        val redactor = TransportDiagnosticRedactor(credential)
         val exchange = diagnostics.openExchange(coroutineContext[ModelDiagnosticScope], providerName, model,
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
@@ -1314,6 +1316,7 @@ class LLMRouter(
         reasoningEffort: ReasoningEffort,
         forceDefaultReasoning: Boolean
     ): Flow<LLMStreamEvent> = flow {
+        val credential = ProviderCredentialPolicy.requireValid(apiKey)
         val endpointUrl = if (useInteractions) {
             ProviderEndpoint.resolveGeminiInteractions(baseUrl)
         } else {
@@ -1354,10 +1357,10 @@ class LLMRouter(
         val requestBuilder = Request.Builder()
             .url(endpointUrl)
             .addHeader("Content-Type", "application/json")
-        if (apiKey.isNotBlank()) requestBuilder.addHeader("x-goog-api-key", apiKey.trim())
+        if (credential.isNotEmpty()) requestBuilder.addHeader("x-goog-api-key", credential)
         requestBuilder.post(requestJson.toString().toRequestBody("application/json".toMediaType()))
 
-        val redactor = TransportDiagnosticRedactor(apiKey)
+        val redactor = TransportDiagnosticRedactor(credential)
         val exchange = diagnostics.openExchange(coroutineContext[ModelDiagnosticScope], providerName, model,
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()
@@ -1514,6 +1517,7 @@ class LLMRouter(
         reasoningEffort: ReasoningEffort,
         forceDefaultReasoning: Boolean
     ): Flow<LLMStreamEvent> = flow {
+        val credential = ProviderCredentialPolicy.requireValid(apiKey)
         val requestJson = AnthropicMessagesProtocol.buildRequest(
             model = model,
             messages = messages,
@@ -1529,10 +1533,10 @@ class LLMRouter(
             .url(endpointUrl)
             .addHeader("Content-Type", "application/json")
             .addHeader("anthropic-version", AnthropicMessagesProtocol.ANTHROPIC_VERSION)
-        if (apiKey.isNotBlank()) requestBuilder.addHeader("x-api-key", apiKey.trim())
+        if (credential.isNotEmpty()) requestBuilder.addHeader("x-api-key", credential)
         requestBuilder.post(requestJson.toString().toRequestBody("application/json".toMediaType()))
 
-        val redactor = TransportDiagnosticRedactor(apiKey)
+        val redactor = TransportDiagnosticRedactor(credential)
         val exchange = diagnostics.openExchange(coroutineContext[ModelDiagnosticScope], providerName, model,
             redactor.json(requestJson).jsonObject)
         diagnostics.requestStarted()

@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 YBBLab
+// SPDX-License-Identifier: Apache-2.0
+
+package com.droidance.voice
+
+import android.content.Context
+import com.droidance.R
+
+data class WakeWordSettings(
+    val enabled: Boolean = false,
+    val phrase: String,
+    val sensitivity: Float = DEFAULT_SENSITIVITY
+) {
+    fun normalized(): WakeWordSettings = copy(
+        phrase = normalizePhrase(phrase),
+        sensitivity = sensitivity.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
+    )
+
+    val threshold: Float
+        get() = (0.40f - normalized().sensitivity * 0.30f).coerceIn(0.10f, 0.40f)
+
+    companion object {
+        const val MIN_SENSITIVITY = 0.1f
+        const val MAX_SENSITIVITY = 0.9f
+        const val DEFAULT_SENSITIVITY = 0.5f
+        const val MAX_CHARS = 24
+
+        fun normalizePhrase(value: String): String =
+            value.trim().replace(Regex("\\s+"), " ").take(MAX_CHARS)
+
+        fun default(context: Context): WakeWordSettings = WakeWordSettings(
+            phrase = context.getString(R.string.wake_word_default_phrase)
+        )
+    }
+}
+
+object WakeWordSettingsStore {
+    private const val PREFS = "wake_word"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_PHRASE = "phrase"
+    private const val KEY_SENSITIVITY = "sensitivity"
+
+    fun read(context: Context): WakeWordSettings {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return WakeWordSettings(
+            enabled = prefs.getBoolean(KEY_ENABLED, false),
+            phrase = prefs.getString(KEY_PHRASE, null)
+                ?: context.getString(R.string.wake_word_default_phrase),
+            sensitivity = prefs.getFloat(
+                KEY_SENSITIVITY,
+                WakeWordSettings.DEFAULT_SENSITIVITY
+            )
+        ).normalized()
+    }
+
+    fun save(context: Context, settings: WakeWordSettings) {
+        val normalized = settings.normalized()
+        check(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_ENABLED, normalized.enabled)
+                .putString(KEY_PHRASE, normalized.phrase)
+                .putFloat(KEY_SENSITIVITY, normalized.sensitivity)
+                .commit()
+        ) { "Wake word settings could not be saved" }
+    }
+}

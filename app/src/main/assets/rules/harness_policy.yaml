@@ -161,6 +161,9 @@ memory_context:
   experience_rank_candidates: 50
   experience_rank_success_weight: 2
   experience_rank_failure_weight: 4
+  device_knowledge_max_items: 4
+  device_knowledge_max_chars: 1600
+  device_knowledge_min_score: 20.0
   # Only stable user profile facts that remain useful across tasks enter every turn prefix.
   # Load summaries for other profile facts, long-term memories and past tasks; the same Agent expands relevant entries.
   core_profile_categories:
@@ -195,6 +198,63 @@ tool_safety:
     - read_sms
     - read_notifications
     - set_alarm
+  capability_rules:
+    - capability: SHELL
+      approval_scope: TASK
+      tools:
+        - shell
+      reason: Shell commands can inspect files, access the network, or change system state. Destructive commands still require one-time confirmation.
+    - capability: CODE_EXECUTION
+      approval_scope: TASK
+      tools:
+        - program
+      operations:
+        - run
+      reason: Running a task program can coordinate multiple device actions and task files.
+    - capability: AUTOMATION
+      approval_scope: TASK
+      tools:
+        - automation
+      operations:
+        - create
+        - update
+        - set_enabled
+        - delete
+      reason: Creating or changing a scheduled automation can cause future actions without you present.
+    - capability: PERSONAL_DATA
+      approval_scope: TASK
+      tools:
+        - read_sms
+        - read_notifications
+        - click_notification
+        - dismiss_notification
+      reason: This capability can read or act on personal notifications and messages.
+    - capability: EXTERNAL_COMMUNICATION
+      approval_scope: TASK
+      tools:
+        - send_sms
+        - make_call
+      reason: This capability can send a message or place a call on your behalf.
+    - capability: SYSTEM_SETTINGS
+      approval_scope: TASK
+      tools:
+        - set_alarm
+        - manage_app_takeover
+      reason: This capability can change system-level settings or persistent automation behavior.
+    - capability: NETWORK
+      approval_scope: TASK
+      tools:
+        - mcp
+      operations:
+        - call
+      reason: Calling an external MCP tool can send data to a remote service and change remote state.
+    - capability: PERSONAL_DATA
+      approval_scope: TASK
+      tools:
+        - knowledge
+      operations:
+        - import_contacts
+      reason: Importing phone contacts copies personal directory data into the local knowledge base.
   shell_destructive_patterns:
     - '(^|\s)rm\s+-'
     - '(^|\s)rm\s+'

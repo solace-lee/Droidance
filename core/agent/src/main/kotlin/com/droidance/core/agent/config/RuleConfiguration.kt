@@ -3,6 +3,8 @@
 
 package com.droidance.core.agent.config
 
+import com.droidance.core.agent.safety.ToolApprovalScope
+import com.droidance.core.agent.safety.ToolCapability
 import com.droidance.core.agent.config.*
 
 import com.droidance.core.agent.attempt.DeviceCapability
@@ -75,12 +77,18 @@ data class MemoryContextPolicy(
     @SerialName("experience_refresh_max") val experienceRefreshMax: Int = 2,
     @SerialName("experience_rank_candidates") val experienceRankCandidates: Int = 50,
     @SerialName("experience_rank_success_weight") val experienceRankSuccessWeight: Int = 2,
-    @SerialName("experience_rank_failure_weight") val experienceRankFailureWeight: Int = 4
+    @SerialName("experience_rank_failure_weight") val experienceRankFailureWeight: Int = 4,
+    @SerialName("device_knowledge_max_items") val deviceKnowledgeMaxItems: Int = 4,
+    @SerialName("device_knowledge_max_chars") val deviceKnowledgeMaxChars: Int = 1600,
+    @SerialName("device_knowledge_min_score") val deviceKnowledgeMinScore: Double = 20.0
 ) {
     fun validate() {
         require(experienceMaxUpdates in 1..8 && experienceMaxChars in 1024..32000 && experienceContextItems in 1..8)
         require(experienceRefreshMax in 0..8 && experienceRankCandidates in 11..200 &&
             experienceRankSuccessWeight in 0..100 && experienceRankFailureWeight in 0..100)
+        require(deviceKnowledgeMaxItems in 1..8)
+        require(deviceKnowledgeMaxChars in 256..4000)
+        require(deviceKnowledgeMinScore.isFinite() && deviceKnowledgeMinScore >= 0.0)
         require(coreProfileCategories.isNotEmpty())
         validateUniqueValues("memory_context.core_profile_categories", coreProfileCategories)
         require(coreProfileCategories.all { it.matches(Regex("[a-z][a-z0-9._-]*")) })
@@ -362,7 +370,9 @@ data class ToolSafetyPolicy(
     @SerialName("shell_destructive_patterns")
     val shellDestructivePatterns: List<String>,
     @SerialName("shell_forbidden_patterns")
-    val shellForbiddenPatterns: List<String>
+    val shellForbiddenPatterns: List<String>,
+    @SerialName("capability_rules")
+    val capabilityRules: List<ToolCapabilityRule> = emptyList()
 ) {
     fun validate() {
         validateUniqueValues("tool_safety.confirmation_tools", confirmationTools)
@@ -371,6 +381,31 @@ data class ToolSafetyPolicy(
         require(confirmationTools.all { it.matches(Regex("[a-z][a-z0-9_]*")) })
         shellDestructivePatterns.forEach(::Regex)
         shellForbiddenPatterns.forEach(::Regex)
+        val ruleKeys = capabilityRules.map { rule ->
+            "${rule.capability.name}:${rule.approvalScope.name}:${rule.tools.sorted()}:${rule.operations.sorted()}"
+        }
+        validateUniqueValues("tool_safety.capability_rules", ruleKeys)
+        capabilityRules.forEach(ToolCapabilityRule::validate)
+    }
+}
+
+/** Policy entry that turns matching tool calls into capability-scoped approval requests. */
+@Serializable
+data class ToolCapabilityRule(
+    val capability: ToolCapability,
+    @SerialName("approval_scope")
+    val approvalScope: ToolApprovalScope,
+    val tools: List<String>,
+    val operations: List<String> = emptyList(),
+    val reason: String
+) {
+    fun validate() {
+        require(tools.isNotEmpty()) { "tool_safety.capability_rules.tools must not be empty" }
+        validateUniqueValues("tool_safety.capability_rules.tools", tools)
+        require(tools.all { it.matches(Regex("[a-z][a-z0-9_]*")) })
+        validateUniqueValues("tool_safety.capability_rules.operations", operations, allowEmpty = true)
+        require(operations.all { it.matches(Regex("[a-z][a-z0-9_]*")) })
+        require(reason.isNotBlank()) { "tool_safety.capability_rules.reason must not be blank" }
     }
 }
 

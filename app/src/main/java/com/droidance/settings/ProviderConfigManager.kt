@@ -9,6 +9,7 @@ import com.droidance.core.model.llm.models.ImageDetailCapabilitySnapshot
 import com.droidance.core.model.llm.models.ImageDetailNegotiation
 import com.droidance.core.model.llm.models.ImageDetailOption
 import com.droidance.core.model.llm.models.ProviderConfig
+import com.droidance.core.model.llm.ProviderCredentialPolicy
 import com.droidance.core.device.agent.device.RuntimeProcessRole
 import com.droidance.runtime.RuntimeProviderBootstrap
 import com.droidance.runtime.RuntimeProviderSnapshot
@@ -76,7 +77,9 @@ class ProviderConfigManager @Inject constructor(
                 android.util.Log.e("ProviderConfigManager", "Unknown runtime provider config schema rejected")
                 mutableListOf()
             }
-            else -> try { json.decodeFromString<List<ProviderConfig>>(raw).toMutableList() }
+            else -> try {
+                json.decodeFromString<List<ProviderConfig>>(raw).map(::normalizeCredential).toMutableList()
+            }
             catch (_: Exception) {
                 android.util.Log.e("ProviderConfigManager", "Corrupt runtime provider config rejected")
                 mutableListOf()
@@ -97,27 +100,29 @@ class ProviderConfigManager @Inject constructor(
 
     /** 添加新 Provider */
     @Synchronized fun addConfig(config: ProviderConfig) {
-        require(!config.isEnabled || config.isTransportConfigured()) {
+        val normalized = normalizeCredential(config)
+        require(!normalized.isEnabled || normalized.isTransportConfigured()) {
             "Enabled Provider must have a confirmed transport"
         }
-        _configs.add(config)
+        _configs.add(normalized)
         saveConfigsSafe()
     }
 
     /** 更新 Provider */
     @Synchronized fun updateConfig(config: ProviderConfig) {
-        require(!config.isEnabled || config.isTransportConfigured()) {
+        val normalized = normalizeCredential(config)
+        require(!normalized.isEnabled || normalized.isTransportConfigured()) {
             "Enabled Provider must have a confirmed transport"
         }
         val previous = _configs.toList()
-        val index = _configs.indexOfFirst { it.id == config.id }
+        val index = _configs.indexOfFirst { it.id == normalized.id }
         if (index >= 0) {
-            if (_configs[index].imageCapabilityIdentity() != config.imageCapabilityIdentity()) {
-                invalidateImageDetailCapability(config.id)
+            if (_configs[index].imageCapabilityIdentity() != normalized.imageCapabilityIdentity()) {
+                invalidateImageDetailCapability(normalized.id)
             }
-            _configs[index] = config
+            _configs[index] = normalized
         } else {
-            _configs.add(config)
+            _configs.add(normalized)
         }
         try {
             saveConfigs()
@@ -134,18 +139,19 @@ class ProviderConfigManager @Inject constructor(
         previousIds: Set<String>,
         switchAddress: Boolean
     ) {
-        require(updates.isNotEmpty() && updates.map { it.id }.distinct().size == updates.size)
-        require(updates.any { it.id == selectedId })
-        require(updates.none { it.isEnabled && !it.isTransportConfigured() })
+        val normalizedUpdates = updates.map(::normalizeCredential)
+        require(normalizedUpdates.isNotEmpty() && normalizedUpdates.map { it.id }.distinct().size == normalizedUpdates.size)
+        require(normalizedUpdates.any { it.id == selectedId })
+        require(normalizedUpdates.none { it.isEnabled && !it.isTransportConfigured() })
         val previous = _configs.toList()
         val wasDefault = previous.firstOrNull(ProviderConfig::isAvailableForRequests)?.id in previousIds
         try {
-            updates.forEach { config ->
+            normalizedUpdates.forEach { config ->
                 val index = _configs.indexOfFirst { it.id == config.id }
                 if (index < 0) _configs.add(config) else _configs[index] = config
             }
             if (switchAddress) {
-                val siblingIds = previousIds + updates.map { it.id }
+                val siblingIds = previousIds + normalizedUpdates.map { it.id }
                 _configs = _configs.map { config ->
                     if (config.id in siblingIds && config.id != selectedId) config.copy(isEnabled = false) else config
                 }.toMutableList()
@@ -161,7 +167,7 @@ class ProviderConfigManager @Inject constructor(
             _configs = previous.toMutableList()
             throw error
         }
-        updates.forEach { config ->
+        normalizedUpdates.forEach { config ->
             val old = previous.firstOrNull { it.id == config.id }
             if (old != null && old.imageCapabilityIdentity() != config.imageCapabilityIdentity()) {
                 invalidateImageDetailCapability(config.id)
@@ -386,12 +392,16 @@ class ProviderConfigManager @Inject constructor(
 
         when (prefs.getInt(PROVIDER_CONFIG_SCHEMA_VERSION_KEY, 0)) {
             CURRENT_SCHEMA_VERSION -> {
-                _configs = runCatching {
-                    json.decodeFromString<List<ProviderConfig>>(rawConfigs).toMutableList()
-                }.getOrElse { error ->
+                runCatching {
+                    json.decodeFromString<List<ProviderConfig>>(rawConfigs)
+                }.onSuccess { decoded ->
+                    val normalized = decoded.map(::normalizeCredential)
+                    _configs = normalized.toMutableList()
+                    if (normalized != decoded) saveConfigsSafe()
+                }.onFailure { error ->
                     android.util.Log.e("ProviderConfigManager", "Corrupt Provider config rejected", error)
                     backupUnreadableConfigs(rawConfigs)
-                    mutableListOf()
+                    _configs = mutableListOf()
                 }
             }
             else -> {
@@ -436,7 +446,7 @@ class ProviderConfigManager @Inject constructor(
             config.apiType.name,
             config.resolvedTransportOrNull()?.name.orEmpty(),
             config.baseUrl.trim().trimEnd('/'),
-            sha256(config.apiKey.trim()),
+            sha256(ProviderCredentialPolicy.normalize(config.apiKey)),
             model.trim()
         ).joinToString("\u001f")
     )
@@ -445,10 +455,15 @@ class ProviderConfigManager @Inject constructor(
         apiType.name,
         resolvedTransportOrNull()?.name.orEmpty(),
         baseUrl.trim().trimEnd('/'),
-        sha256(apiKey.trim()),
+        sha256(ProviderCredentialPolicy.normalize(apiKey)),
         defaultModel,
         models.joinToString("\u001e")
     ).joinToString("\u001f")
+
+    private fun normalizeCredential(config: ProviderConfig): ProviderConfig {
+        val normalized = ProviderCredentialPolicy.normalize(config.apiKey)
+        return if (normalized == config.apiKey) config else config.copy(apiKey = normalized)
+    }
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8))
