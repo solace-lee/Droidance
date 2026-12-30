@@ -4,6 +4,7 @@
 package com.droidance.ui.screens.home
 
 import com.droidance.ui.icons.DroidanceIcons
+import com.droidance.voice.LiveService
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.graphics.painter.Painter
@@ -14,6 +15,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -63,6 +65,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -342,7 +345,7 @@ internal fun ChatInputBar(
             if (view.hasWindowFocus()) (view.context as? Activity)?.moveTaskToBack(true)
         }
     }
-    val liveRunning = com.droidance.voice.LiveService.running.value
+    val liveRunning = LiveService.running.value
     var readReplies by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
@@ -353,6 +356,12 @@ internal fun ChatInputBar(
         }
     }
     var startingLive by remember { mutableStateOf(false) }
+    val liveConnecting = startingLive || LiveService.connecting.value
+    fun cancelLiveStart() {
+        startingLive = false
+        if (LiveService.connecting.value) context.stopService(Intent(context, LiveService::class.java))
+    }
+    BackHandler(enabled = liveConnecting) { cancelLiveStart() }
     var dictating by remember { mutableStateOf(false) }
     val hasDraft = inputText.isNotBlank() || pendingImageUris.isNotEmpty() || selectedSkills.isNotEmpty()
     if (startingLive) LiveEntry(
@@ -549,17 +558,25 @@ internal fun ChatInputBar(
                         }
                         val trailingActions: @Composable () -> Unit = {
                             IconButton(
-                                onClick = { leaveEditor(); dictating = true },
-                                enabled = isEnabled && !liveRunning,
+                                onClick = {
+                                    if (liveConnecting) cancelLiveStart()
+                                    else { leaveEditor(); dictating = true }
+                                },
+                                enabled = liveConnecting || (isEnabled && !liveRunning),
                                 modifier = Modifier.width(40.dp).height(ComposerIconButtonSize)
                             ) {
-                                Icon(painterResource(R.drawable.ic_live_mic), stringResource(R.string.voice_input),
-                                    Modifier.size(18.dp))
+                                if (liveConnecting) {
+                                    Icon(DroidanceIcons.Close, stringResource(R.string.live_stop), Modifier.size(18.dp))
+                                } else {
+                                    Icon(painterResource(R.drawable.ic_live_mic), stringResource(R.string.voice_input),
+                                        Modifier.size(18.dp))
+                                }
                             }
-                            val canAct = if (liveRunning) !hasDraft else isEnabled && !startingLive && (hasDraft || !isProcessing)
+                            val canAct = !liveConnecting &&
+                                (if (liveRunning) !hasDraft else isEnabled && (hasDraft || !isProcessing))
                             IconButton(
                                 onClick = {
-                                    if (liveRunning) com.droidance.voice.LiveService.moveIsland.tryEmit(Unit)
+                                    if (liveRunning) LiveService.moveIsland.tryEmit(Unit)
                                     else if (hasDraft) submitMessage()
                                     else { leaveEditor(); startingLive = true }
                                 },
@@ -568,9 +585,16 @@ internal fun ChatInputBar(
                             ) {
                                 val palette = MaterialTheme.colorScheme
                                 Box(Modifier.size(34.dp).background(palette.onSurface.copy(
-                                    alpha = if (canAct) 1f else .24f), CircleShape),
+                                    alpha = if (canAct || liveConnecting) 1f else .24f), CircleShape),
                                     contentAlignment = Alignment.Center) {
-                                    if (hasDraft) ConversationActionGlyph(R.drawable.ic_conversation_send,
+                                    if (liveConnecting) {
+                                        val connecting = stringResource(R.string.live_connecting)
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp).semantics { contentDescription = connecting },
+                                            color = palette.surface,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else if (hasDraft) ConversationActionGlyph(R.drawable.ic_conversation_send,
                                         stringResource(R.string.composer_send), modifier = Modifier.size(16.dp),
                                         tint = palette.surface)
                                     else Icon(painterResource(R.drawable.ic_live_wave),

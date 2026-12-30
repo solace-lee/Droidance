@@ -31,6 +31,7 @@ class LiveService : Service() {
     companion object {
         internal val moveIsland = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         internal val running = mutableStateOf(false)
+        internal val connecting = mutableStateOf(false)
         private const val CHANNEL = "live_voice"
         private const val STOP = "com.droidance.live.STOP"
     }
@@ -53,22 +54,36 @@ class LiveService : Service() {
     private var skydiveSpeakerJob: Job? = null
     private var skydiveTts: SystemSpeaker? = null
     private var lastSpokenLabel = ""
+    private var lastSpokenAt = 0L
+    private var speakingFinalReply = false
+
     private fun stopSkydiveSpeech() {
         skydiveSpeakerJob?.cancel()
         skydiveSpeakerJob = null
+        speakingFinalReply = false
+        lastSpokenLabel = ""
     }
-    private fun speakSkydiveFallback(settings: VoiceSettings, text: String) {
+
+    private fun speakSkydiveFallback(settings: VoiceSettings, text: String, finalReply: Boolean) {
         val clean = text.trim()
-        if (!controls.speaker.value || clean.isEmpty() || !visible()) return
-        if (clean == lastSpokenLabel) return
         scope.launch {
+            if (!controls.speaker.value || clean.isEmpty() || !visible()) return@launch
+            val now = android.os.SystemClock.elapsedRealtime()
+            val busy = skydiveSpeakerJob?.isActive == true
+            if (busy && speakingFinalReply && !finalReply) return@launch
+            if (clean == lastSpokenLabel && (busy || now - lastSpokenAt < 2_500L)) {
+                if (finalReply) speakingFinalReply = true
+                return@launch
+            }
             stopSkydiveSpeech()
-            skydiveSpeakerJob = launch(Dispatchers.IO) {
-                // Coalesce rapid label updates so TTS doesn't cancel before speaking the first word.
-                delay(150L)
-                if (!controls.speaker.value || !visible()) return@launch
+            speakingFinalReply = finalReply
+            lastSpokenLabel = clean
+            lastSpokenAt = now
+            skydiveSpeakerJob = launch speech@{
+                // Let native audio start first, including when its transcript arrives early.
+                delay(450L)
+                if (!controls.speaker.value || !visible() || skydiveSession?.remoteSpeechActive == true) return@speech
                 try {
-                    lastSpokenLabel = clean
                     if (settings.systemPlayback) {
                         val speaker = skydiveTts ?: SystemSpeaker(
                             this@LiveService,
@@ -76,17 +91,25 @@ class LiveService : Service() {
                             communicationUsage = true
                         ).also { skydiveTts = it }
                         speaker.speak(clean)
-                    } else if (settings.outputReady(this@LiveService)) {
-                        speakReply(this@LiveService, settings.copy(systemSpeed = settings.skydiveSystemSpeed), clean)
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            check(settings.outputReady(this@LiveService))
+                            speakReply(this@LiveService, settings.copy(systemSpeed = settings.skydiveSystemSpeed), clean)
+                        }
                     }
+                    lastSpokenAt = android.os.SystemClock.elapsedRealtime()
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
-                    // Keep visual caption running even if local/cloud TTS fails.
+                    lastSpokenLabel = ""
+                    if (speakingFinalReply) {
+                        Toast.makeText(this@LiveService, R.string.voice_synthesis_failed, Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
     }
+
     private fun syncStage() {
         if (showStats) return
         if (skydiveMode) {
@@ -141,7 +164,16 @@ class LiveService : Service() {
     }
 
     private val label get() = panel.caption
-    private val island by lazy { ShellControlIsland(this, client, panel, ::end) }
+    private val island by lazy {
+        ShellControlIsland(this, client, panel) {
+            if (!stopped && !connectedOnce) showConnectionFailure()
+            end()
+        }
+    }
+
+    private fun showConnectionFailure() {
+        Toast.makeText(this, R.string.runtime_unavailable_error, Toast.LENGTH_LONG).show()
+    }
     @Volatile private var stopped = false
     private val off = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = end()
@@ -172,6 +204,7 @@ class LiveService : Service() {
         }
         if (running.value) return START_NOT_STICKY
         running.value = true
+        connecting.value = true
         val isSkydive = intent.getStringExtra("route") == "skydive"
         skydiveMode = isSkydive
         val title = getString(
@@ -192,7 +225,10 @@ class LiveService : Service() {
                     controls.speaker.value = settings.skydiveReadReplies
                 }
                 showControls()
-                withTimeout(2500) { while (!island.visible) delay(16) }
+                if (!island.awaitVisible(client.liveControlAttachTimeoutMs)) {
+                    showConnectionFailure()
+                    return@launch
+                }
                 check(visible())
                 withContext(Dispatchers.IO) {
                     val connected: suspend () -> Unit = {
@@ -206,6 +242,7 @@ class LiveService : Service() {
                                 check(!foreground.value)
                             }
                             connectedOnce = true
+                            connecting.value = false
                             render()
                             updateCaption("")
                         }
@@ -238,12 +275,17 @@ class LiveService : Service() {
                                     Toast.makeText(this@LiveService, resId, Toast.LENGTH_LONG).show()
                                 }
                             },
-                            onSpeakFallback = { text -> speakSkydiveFallback(settings, text) },
+                            onSpeakFallback = { text, final -> speakSkydiveFallback(settings, text, final) },
                             onStopSpeakFallback = { scope.launch { stopSkydiveSpeech() } }
                         )
                         skydiveSession = session
                         try {
-                            withTimeoutOrNull(15 * 60_000L) { session.run(connected) }
+                            withTimeoutOrNull(15 * 60_000L) {
+                                session.run(connected)
+                                withContext(Dispatchers.Main) {
+                                    if (speakingFinalReply) skydiveSpeakerJob?.join()
+                                }
+                            }
                         } finally {
                             skydiveSession = null
                         }
@@ -356,6 +398,7 @@ class LiveService : Service() {
         }
         panel.sound.setOnClickListener {
             controls.speaker.value = !controls.speaker.value
+            if (skydiveMode && !controls.speaker.value) stopSkydiveSpeech()
             render()
         }
         scope.launch {
@@ -420,6 +463,7 @@ class LiveService : Service() {
     override fun onDestroy() {
         stopped = true
         running.value = false
+        connecting.value = false
         stopSkydiveSpeech()
         runCatching { skydiveTts?.close() }
         skydiveTts = null

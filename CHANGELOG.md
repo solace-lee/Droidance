@@ -24,6 +24,13 @@ Record a notable change in `Unreleased` within the same pull request that implem
 - Retain OpenCode Go support with the default `https://opencode.ai/zen/go/v1` endpoint.
 - Fix strict OpenAI-compatible gateways rejecting requests because the MCP tool's open arguments object omitted `properties`.
 - Add an agent-facing knowledge tool synchronized with Workbench, local contact import, and read-only self-status introspection backed by an explicit self-model.
+- Improve multi-app task execution, including cross-platform price comparisons and consolidated results.
+- Improve spoken feedback and automatically read task conclusions aloud when enabled.
+- Fix Live startup requiring multiple taps, reduce connection delays, and add connection progress and cancellation.
+- Add direct app search, launching, and switching in Skydive.
+- Improve Skydive startup reliability, gesture recovery, and voice interruption handling.
+
+*Skydive remains experimental. Avoid using your primary account.*
 
 ## [0.6.0] - 2026-12-23
 

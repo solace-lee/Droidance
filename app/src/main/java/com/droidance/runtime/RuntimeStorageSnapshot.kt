@@ -4,6 +4,7 @@ package com.droidance.runtime
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import com.droidance.core.device.agent.device.VirtualSpaceSidecarService
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -33,7 +34,20 @@ internal object RuntimeStorageSnapshot {
         return java.util.UUID.fromString(file.readText().trim()).toString()
     }
 
-    fun create(context: Context): ParcelFileDescriptor {
+    // Only the shell owner can inspect its store on all devices. If it was reset,
+    // retry once with the full initial transfer before it marks the store ready.
+    fun <T> bootstrap(context: Context, transferred: Boolean, start: (ParcelFileDescriptor) -> T): T {
+        if (transferred) {
+            try {
+                return create(context, includeFiles = false).use(start)
+            } catch (error: IllegalStateException) {
+                if (error.message != VirtualSpaceSidecarService.INITIAL_STORAGE_REQUIRED) throw error
+            }
+        }
+        return create(context, includeFiles = true).use(start)
+    }
+
+    private fun create(context: Context, includeFiles: Boolean): ParcelFileDescriptor {
         val temporary = File.createTempFile("runtime-storage-", ".zip", context.cacheDir)
         try {
             val root = File(context.applicationInfo.dataDir)
@@ -43,6 +57,7 @@ internal object RuntimeStorageSnapshot {
                 zip.putNextEntry(ZipEntry(PROVIDER_BOOTSTRAP))
                 zip.write(provider)
                 zip.closeEntry()
+                if (!includeFiles) return@use
                 for (name in directories) {
                     val directory = File(root, name)
                     if (!directory.isDirectory) continue
@@ -93,8 +108,10 @@ internal object RuntimeStorageSnapshot {
             catch (_: Exception) { error("Invalid runtime provider bootstrap") }
             zip.closeEntry()
             if (!restoreFiles) return@use provider
+            var receivedFiles = false
             while (true) {
                 val entry = zip.nextEntry ?: break
+                receivedFiles = true
                 require(!entry.isDirectory && entry.name.substringBefore('/') in directories)
                 val destination = File(root, entry.name).canonicalFile
                 require(destination.path.startsWith(root.canonicalPath + File.separator))
@@ -113,6 +130,7 @@ internal object RuntimeStorageSnapshot {
                 android.system.Os.chmod(destination.path, 384) // 0600
                 zip.closeEntry()
             }
+            check(receivedFiles) { VirtualSpaceSidecarService.INITIAL_STORAGE_REQUIRED }
             provider
         }
     }

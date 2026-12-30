@@ -141,6 +141,11 @@
         <service android:name=".voice.WakeWordService"
             android:foregroundServiceType="microphone"
             android:exported="false" />
+        <activity android:name=".voice.skydive.SkydiveAppSearchActivity"
+            android:permission="android.permission.DUMP" android:exported="true"
+            android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity android:name=".voice.skydive.SkydiveAuthReturnActivity"
             android:exported="true"
             android:excludeFromRecents="true"

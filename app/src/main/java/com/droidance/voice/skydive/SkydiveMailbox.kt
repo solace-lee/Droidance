@@ -28,7 +28,9 @@ internal class SkydiveMailbox(
         val immediatePreempt: Boolean,
         val cleanVoiceStop: Boolean,
         val batchSeq: Long = -1L,
-        val preemptIds: List<String> = emptyList()
+        val preemptIds: List<String> = emptyList(),
+        val speechStarted: Boolean = false,
+        val telemetry: Boolean = false
     )
 
     private val lock = Any()
@@ -47,6 +49,9 @@ internal class SkydiveMailbox(
         var dropped = 0
         synchronized(lock) {
             if (closed) return false
+            // Frame statistics are never consumed by the protocol. They must not evict
+            // input while the worker is waiting for a gesture or a relative sleep.
+            if (classification.telemetry) return true
             if (!protected && regularCount >= maxRegular) {
                 // Evict oldest unprotected entry to keep memory strictly bounded.
                 val iter = queue.iterator()
@@ -103,6 +108,7 @@ internal class SkydiveMailbox(
             immediatePreempt = false,
             cleanVoiceStop = false
         )
+        private val TELEMETRY = NORMAL.copy(telemetry = true)
 
         /**
          * Classifies an incoming protocol message by parsing JSON structure instead of
@@ -110,9 +116,25 @@ internal class SkydiveMailbox(
          */
         fun classifyEvent(raw: String): Classification {
             val event = runCatching { JSONObject(raw) }.getOrNull() ?: return NORMAL
-            val type = event.optString("type")
+            return classifyEvent(event)
+        }
+
+        fun classifyEvent(event: JSONObject?): Classification {
+            val type = event?.optString("type") ?: return NORMAL
             return when (type) {
-                "session.created", "error", "closed" ->
+                "telemetry.frame" -> TELEMETRY
+                "input_audio_buffer.speech_started" -> {
+                    val itemId = (event.opt("item_id") as? String)
+                        ?.takeIf { it.isNotBlank() && it.length <= 256 } ?: return NORMAL
+                    Classification(
+                        protected = true,
+                        immediatePreempt = true,
+                        cleanVoiceStop = true,
+                        preemptIds = listOf("speech:$itemId"),
+                        speechStarted = true
+                    )
+                }
+                "session.created", "error", "closed", "tool.call" ->
                     Classification(protected = true, immediatePreempt = false, cleanVoiceStop = false)
                 "computer.safety.started" -> {
                     val checkId = event.optString("check_id").takeIf { it.isNotBlank() }

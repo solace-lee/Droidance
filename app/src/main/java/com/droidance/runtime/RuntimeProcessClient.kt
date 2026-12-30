@@ -107,11 +107,12 @@ class RuntimeProcessClient @Inject constructor(
                     _connectionState.value = RuntimeConnectionState.UNAVAILABLE
                     throw RuntimeUnavailableException()
                 }
-                RuntimeStorageSnapshot.installationId(context)
-                val storage = RuntimeStorageSnapshot.create(context)
+                val installationId = RuntimeStorageSnapshot.installationId(context)
                 val owner = try {
-                    bridge.get().startAgentRuntime(context.packageName, RuntimeStorageSnapshot.installationId(context), storage) { sidecar ->
-                        foreground.isInForeground && RuntimeDriverBinderReceiver.requestFromApp(context, sidecar)
+                    RuntimeStorageSnapshot.bootstrap(context, storageTransferred) { storage ->
+                        bridge.get().startAgentRuntime(context.packageName, installationId, storage) { sidecar ->
+                            foreground.isInForeground && RuntimeDriverBinderReceiver.requestFromApp(context, sidecar)
+                        }
                     }
                 } catch (error: android.os.RemoteException) {
                     _connectionState.value = RuntimeConnectionState.UNAVAILABLE
@@ -120,7 +121,6 @@ class RuntimeProcessClient @Inject constructor(
                     _connectionState.value = RuntimeConnectionState.UNAVAILABLE
                     throw error
                 }
-                finally { storage.close() }
                 owner.asBinder().linkToDeath({
                     synchronized(connectionLock) { if (connection?.asBinder() == owner.asBinder()) {
                         connection = null
@@ -157,6 +157,8 @@ class RuntimeProcessClient @Inject constructor(
 
     /** Sends arguments that carry file descriptors directly; [command] serializes plain values only. */
     fun transfer(operation: String, arguments: Bundle): Bundle = decode(owner().command(operation, arguments))
+
+    internal val liveControlAttachTimeoutMs get() = transport.liveControlAttachTimeoutMs
 
     fun openLiveDevice(sessionId: String, control: IMainScreenControl): ILiveDeviceSession =
         owner().openLiveDevice(sessionId, control.asBinder())

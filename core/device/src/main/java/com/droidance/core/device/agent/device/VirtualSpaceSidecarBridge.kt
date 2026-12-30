@@ -488,6 +488,13 @@ class VirtualSpaceSidecarBridge @Inject constructor(
         )
     }
 
+    /** Launch a locally resolved catalog URI on the authorized display, restricted to its package. */
+    fun launchCatalogUri(binding: SidecarSessionBinding, packageName: String, uri: String): CommandResult {
+        if (!PACKAGE_NAME.matches(packageName) || uri.isBlank()) return invalid("Invalid catalog target")
+        return runBoundAmStart(binding, "am start --display ${binding.displayId} -a android.intent.action.VIEW" +
+            " -p ${adbShell.escapeForShell(packageName)} -d ${adbShell.escapeForShell(uri)}")
+    }
+
     fun forceStopPackage(binding: SidecarSessionBinding, packageName: String): CommandResult {
         val normalized = packageName.trim()
         if (!PACKAGE_NAME.matches(normalized)) return invalid("forceStopPackage: invalid packageName")

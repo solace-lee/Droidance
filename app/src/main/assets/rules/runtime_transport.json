@@ -2,6 +2,7 @@
   "foregroundPollMs": 100,
   "backgroundPollMs": 1000,
   "reconnectMs": 1000,
+  "liveControlAttachTimeoutMs": 25000,
   "maxPendingTasks": 64,
   "maxRetainedTasks": 64,
   "completedRetentionMs": 600000,

@@ -28,6 +28,7 @@ internal class ShellControlIsland(
 ) {
     private val token = Binder()
     private val changes = Channel<Unit>(Channel.CONFLATED)
+    private val firstPlacement = CompletableDeferred<Unit>()
     private val displays = context.getSystemService(DisplayManager::class.java)
     private val display = displays.getDisplay(Display.DEFAULT_DISPLAY)
     private val listener = object : DisplayManager.DisplayListener {
@@ -109,6 +110,11 @@ internal class ShellControlIsland(
     }
 
     fun resize() { changes.trySend(Unit) }
+
+    suspend fun awaitVisible(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) {
+        firstPlacement.await()
+        visible
+    } ?: false
 
     // The shell binder broadcast can arrive just after the app returns to the foreground.
     // Both callers bound the initial attachment wait. Never reconnect an active session.
@@ -257,7 +263,10 @@ internal class ShellControlIsland(
                         continue
                     } finally { child.release() }
                     layoutRetries = 0
-                    if (!closed) placement = Placement(next)
+                    if (!closed) {
+                        placement = Placement(next)
+                        firstPlacement.complete(Unit)
+                    }
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -286,6 +295,7 @@ internal class ShellControlIsland(
     fun close() {
         closed = true
         placement = null
+        firstPlacement.cancel()
         changes.close()
         job?.cancel()
     }

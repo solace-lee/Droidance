@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.droidance.runtime
 
+import android.content.Intent
 import android.graphics.Point
+import android.view.KeyEvent
+import com.droidance.DroidanceApp
+import com.droidance.settings.ExecutionSettingsRepository
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.IBinder
@@ -47,6 +51,8 @@ internal class LiveDeviceSession(
     private val paused = AtomicBoolean(false)
     private val touching = AtomicBoolean(false)
     private val windowEpoch = AtomicInteger(0)
+    // A voice stop can arrive while a tool is resolving a package or checking focus.
+    private val toolGeneration = AtomicInteger(0)
     private val authorityEpoch = AtomicInteger(0)
     private val stateLock = Any()
 
@@ -402,7 +408,9 @@ internal class LiveDeviceSession(
         }
         if (!canInjectLocked(lease, expectedWindow, expectedAuthority, continuationKind)) return false
         val opensChain = LiveActionChain.isDeleteKey(keyCode)
-        val result = bridge.injectKey(lease, keyCode)
+        val result = if (keyCode == KeyEvent.KEYCODE_SEARCH) {
+            bridge.launchActivity(lease, "${appContext.packageName}/com.droidance.voice.skydive.SkydiveAppSearchActivity")
+        } else bridge.injectKey(lease, keyCode)
         if (result.ok) {
             windowEpoch.incrementAndGet()
             activeChain = if (opensChain) {
@@ -485,8 +493,95 @@ internal class LiveDeviceSession(
         result.ok
     }
 
-    override fun endContinuation() = synchronized(stateLock) {
-        activeChain = null
+    private fun toolBinding(window: Int, authority: Int): SidecarSessionBinding? = synchronized(stateLock) {
+        refreshDisplayMetricsLocked()
+        if (authority < 0 || (window >= 0 && windowEpoch.get() != window) || !stillAuthorizedLocked(authority)) null
+        else binding
+    }
+
+    override fun foregroundPackage(expectedAuthority: Int): String? {
+        val lease = toolBinding(-1, expectedAuthority) ?: return null
+        return bridge.getForegroundComponent(lease)?.substringBefore('/')
+    }
+
+    override fun inspectWindow(includeControls: Boolean, expectedWindow: Int, expectedAuthority: Int): Bundle {
+        val lease = toolBinding(expectedWindow, expectedAuthority) ?: return Bundle.EMPTY
+        val before = foregroundPackage(expectedAuthority) ?: return Bundle.EMPTY
+        val result = Bundle().apply {
+            putString("package", before)
+            putBoolean("window_focused", bridge.getInputFocusState(lease) != null)
+        }
+        if (includeControls) {
+            // The bound shell has no controlling terminal. Write only to its output pipe.
+            val dump = bridge.execShellCommand(lease, "uiautomator dump --compressed /proc/self/fd/1", 3500)
+            if (dump?.success == true && !dump.stdoutTruncated) {
+                LiveWindowControls.read(dump.stdout, before)?.let { result.putString("controls", it) }
+            }
+        } else {
+            keyboardShown(lease)?.let { result.putBoolean("keyboard_visible", it) }
+        }
+        if (toolBinding(expectedWindow, expectedAuthority) != lease || foregroundPackage(expectedAuthority) != before)
+            return Bundle.EMPTY
+        return result
+    }
+
+    private fun keyboardShown(lease: SidecarSessionBinding): Boolean? {
+        val output = bridge.execShellCommand(lease, "dumpsys input_method | grep -m 1 'mInputShown='", 1200)
+        if (output?.success != true) return null
+        return output.stdout.substringAfter("mInputShown=", "").takeWhile { it.isLetter() }.toBooleanStrictOrNull()
+    }
+
+    override fun replaceFocusedText(text: String, expectedWindow: Int, expectedAuthority: Int): Boolean {
+        if (text.length !in 1..8192) return false
+        val generation = toolGeneration.get()
+        val lease = toolBinding(expectedWindow, expectedAuthority) ?: return false
+        val focus = bridge.getInputFocusState(lease) ?: return false
+        if (keyboardShown(lease) != true) return false
+        return synchronized(stateLock) {
+            if (toolBinding(expectedWindow, expectedAuthority) != lease || generation != toolGeneration.get()) return false
+            activeChain = null
+            val ok = bridge.injectText(lease, text, clearExisting = true, expectedFocusTarget = focus).ok
+            if (ok) windowEpoch.incrementAndGet()
+            ok
+        }
+    }
+
+    override fun launchApp(packageName: String, action: String, keyword: String, expectedWindow: Int, expectedAuthority: Int): Boolean {
+        val generation = toolGeneration.get()
+        val lease = toolBinding(expectedWindow, expectedAuthority) ?: return false
+        val pm = appContext.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(packageName)
+        val entryPoint = pm.resolveActivity(launcher, 0)?.activityInfo
+            ?.takeIf { it.packageName == packageName && it.enabled && it.exported && it.applicationInfo.enabled }
+            ?: return false
+        val destination = if (action.isNotBlank()) {
+            if (!ExecutionSettingsRepository(appContext).isDeepLinkEnabled()) return false
+            val routes = (appContext as DroidanceApp).deepLinkKnowledgeStore
+            val resolution = routes.resolveAll(
+                installedPackages = setOf(packageName), packageName = packageName, action = action,
+                keyword = keyword.ifBlank { null }, excludedRouteIds = routes.unavailableRouteIds(lease.backendSessionId)
+            ).firstOrNull { it.route.action == action && it.route.packageName == packageName } ?: return false
+            val uri = android.net.Uri.parse(resolution.resolvedUri)
+            if (uri.scheme.isNullOrBlank() || uri.scheme in setOf("file", "content", "intent", "javascript")) return false
+            val resolved = pm.resolveActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(packageName), 0)?.activityInfo
+            if (resolved == null || !resolved.exported || !resolved.enabled || resolved.packageName != packageName ||
+                !resolved.permission.isNullOrBlank()) return false
+            resolution.resolvedUri
+        } else null
+        return synchronized(stateLock) {
+            if (toolBinding(expectedWindow, expectedAuthority) != lease || generation != toolGeneration.get()) return false
+            activeChain = null
+            val result = if (destination == null) {
+                bridge.launchPackage(lease, packageName, "$packageName/${entryPoint.name}")
+            } else bridge.launchCatalogUri(lease, packageName, destination)
+            if (result.ok) windowEpoch.incrementAndGet()
+            result.ok
+        }
+    }
+
+    override fun endContinuation() {
+        toolGeneration.incrementAndGet()
+        synchronized(stateLock) { activeChain = null }
     }
 
     override fun setPaused(value: Boolean): Boolean = synchronized(stateLock) {
