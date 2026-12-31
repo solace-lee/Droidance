@@ -19,6 +19,7 @@ import com.droidance.agent.AgentWorkspaceStore
 import com.droidance.automation.AppTakeoverCoordinator
 import com.droidance.automation.AutomationCoordinator
 import com.droidance.automation.AutomationManager
+import com.droidance.automation.ProactiveCoordinator
 import com.droidance.config.DeepLinkKnowledgeStore
 import com.droidance.core.device.config.InstalledAppsManager
 import com.droidance.config.RuleConfigManager
@@ -57,6 +58,7 @@ class DroidanceApp : Application(), Configuration.Provider {
     @Inject lateinit var airModePairingManager: AirModePairingManager
     @Inject lateinit var appTakeoverCoordinator: AppTakeoverCoordinator
     @Inject lateinit var automationCoordinator: AutomationCoordinator
+    @Inject lateinit var proactiveCoordinator: ProactiveCoordinator
     @Inject lateinit var automationManager: AutomationManager
     @Inject lateinit var agentProcessRecoveryCoordinator: AgentProcessRecoveryCoordinator
     @Inject lateinit var airNotifications: com.droidance.core.device.air.AirModeNotificationController
@@ -98,6 +100,7 @@ class DroidanceApp : Application(), Configuration.Provider {
             appTakeoverCoordinator.start()
             automationManager.restoreSchedules()
             automationCoordinator.start()
+            proactiveCoordinator.start()
             applicationScope.launch(Dispatchers.IO) { installedAppsManager.init() }
             return
         }

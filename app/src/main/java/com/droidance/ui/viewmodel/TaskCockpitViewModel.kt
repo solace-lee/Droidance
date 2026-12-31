@@ -83,6 +83,7 @@ class TaskCockpitViewModel @Inject constructor(
     private val subagentExecutionService: SubagentExecutionService,
     private val knowledgeRepository: LocalDeviceKnowledgeRepository,
     private val blobStore: BlobStore,
+    private val runtimeClient: com.droidance.runtime.RuntimeProcessClient,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
     val threadId: String = checkNotNull(savedStateHandle["threadId"])
@@ -218,6 +219,42 @@ class TaskCockpitViewModel @Inject constructor(
                 _messages.tryEmit(
                     ContextCompat.getContextForLanguage(context).getString(R.string.task_cockpit_steer_failed)
                 )
+            }
+        }
+    }
+
+    fun recoverTask(mode: com.droidance.core.agent.TaskRecoveryMode) {
+        if (_state.value.active) return
+        viewModelScope.launch {
+            try {
+                val request = runtimeClient.prepareContinuation(threadId, turnId, mode)
+                if (request == null) {
+                    _messages.tryEmit(
+                        ContextCompat.getContextForLanguage(context)
+                            .getString(R.string.execution_continue_unavailable)
+                    )
+                    return@launch
+                }
+                conversationTasks.dispatch(
+                    conversationId = threadId,
+                    request = request,
+                    mode = com.droidance.agent.ConversationSubmissionMode.QUEUE
+                ) { prepared ->
+                    conversationTasks.submit(
+                        conversationId = threadId,
+                        request = prepared,
+                        onStream = {},
+                        onCompleted = {},
+                        onFailure = { error ->
+                            _messages.tryEmit(error.message?.take(180) ?: error.javaClass.simpleName)
+                        },
+                        onFinished = {}
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                _messages.tryEmit(error.message?.take(180) ?: error.javaClass.simpleName)
             }
         }
     }

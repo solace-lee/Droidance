@@ -49,6 +49,7 @@ internal fun executionActionResourceOrNull(toolName: String, toolArguments: Stri
         }
         "android_act" -> when (operation) {
             "open" -> if (hasDirectRoute) R.string.execution_action_open_route else R.string.execution_action_open_app
+            "window" -> R.string.execution_action_window
             else -> R.string.execution_action_android_act
         }
         "screen_act" -> when (operation) {
@@ -75,15 +76,21 @@ internal fun executionActionResourceOrNull(toolName: String, toolArguments: Stri
         "workspace" -> R.string.execution_action_workspace
         "knowledge" -> when (operation) {
             "import_contacts" -> R.string.execution_action_import_contacts
+            "import_voice_contacts" -> R.string.execution_action_import_voice_contacts
+            "resolve_voice_contact" -> R.string.execution_action_resolve_voice_contact
+            "record_voice_correction" -> R.string.execution_action_record_voice_correction
+            "voice_contacts_status" -> R.string.execution_action_voice_contacts_status
             "search", "list" -> R.string.execution_action_search_knowledge
             else -> R.string.execution_action_knowledge
         }
         "self_status" -> R.string.execution_action_self_status
         "automation" -> R.string.execution_action_automation
+        "proactive" -> R.string.execution_action_proactive
         "program" -> R.string.execution_action_program
         "code" -> R.string.execution_action_code
         "subagent" -> R.string.execution_action_subagent
         "mcp" -> R.string.execution_action_mcp
+        "remote_task" -> R.string.execution_action_remote_task
         "session_read", "session_search" -> R.string.execution_action_read_history
         "shell" -> R.string.execution_action_shell
         "observe_screen" -> R.string.execution_action_observe_screen

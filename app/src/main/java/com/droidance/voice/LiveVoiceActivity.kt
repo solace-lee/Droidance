@@ -31,7 +31,7 @@ class LiveVoiceActivity : ComponentActivity() {
         MainControlIsland.current?.takeIf { it.id == intent.getStringExtra("id") }?.let { island ->
             island.dismissVoice = null
             island.voiceVisible(false)
-            correction?.let(island::steer)
+            correction?.let(island::submitVoiceText)
         }
     }
 

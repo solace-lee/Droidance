@@ -74,6 +74,7 @@ fun SkillsScreen(
             dismissLabel = stringResource(R.string.common_close))
     }
     val assessments by viewModel.assessments.collectAsStateWithLifecycle()
+    val staleSkills by viewModel.staleSkills.collectAsStateWithLifecycle()
     val autoDraft by viewModel.autoDraft.collectAsStateWithLifecycle()
     val draftWork by viewModel.draftWorkState.collectAsStateWithLifecycle()
     val language = LocalConfiguration.current.locales[0].language
@@ -132,6 +133,7 @@ fun SkillsScreen(
         }
         BackHandler { back() }
         SkillDetailPage(selectedSkill, language, assessments[selectedSkill.selectionKey].orEmpty(),
+            stale = selectedSkill.selectionKey in staleSkills,
             onBack = back, onSelect = { onSelectSkill(selectedSkill) },
             onAutoInvocationChanged = { viewModel.setAutoInvocation(selectedSkill, it) })
         return
@@ -271,6 +273,13 @@ fun SkillsScreen(
                             Text(skill.displayDescription(language), style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
+                            if (skill.selectionKey in staleSkills) {
+                                Text(
+                                    stringResource(R.string.skill_app_version_changed),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                             if (skill.isDraft && skill.hasInstalledVersion) Text(stringResource(R.string.skill_active_preserved), style = MaterialTheme.typography.bodySmall)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -407,6 +416,7 @@ private fun SkillDetailPage(
     skill: SkillInfo,
     language: String,
     assessments: List<String>,
+    stale: Boolean,
     onBack: () -> Unit,
     onSelect: () -> Unit,
     onAutoInvocationChanged: (Boolean) -> Unit
@@ -452,6 +462,23 @@ private fun SkillDetailPage(
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(skill.displayDescription(language), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (stale) {
+                Text(
+                    stringResource(R.string.skill_app_version_changed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            if (skill.appVersions.isNotEmpty()) {
+                Text(
+                    stringResource(
+                        R.string.skill_recorded_app_versions,
+                        skill.appVersions.toSortedMap().entries.joinToString(" · ") { "${it.key} ${it.value}" }
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (skill.isReadOnly) Text(stringResource(R.string.skill_builtin_available), style = MaterialTheme.typography.labelMedium)
             else if (!skill.isDraft) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.skill_auto_use), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)

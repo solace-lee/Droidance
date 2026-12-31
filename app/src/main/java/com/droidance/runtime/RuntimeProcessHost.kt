@@ -54,6 +54,13 @@ internal interface RuntimeOwnerEntryPoint {
     fun memoryDatabase(): com.droidance.core.persistence.memory.MemoryCandidateDatabase
     fun skills(): com.droidance.core.knowledge.skill.SkillEngine
     fun knowledge(): com.droidance.knowledge.LocalDeviceKnowledgeRepository
+    fun voiceContacts(): com.droidance.voicecontacts.LocalVoiceContactRepository
+    fun floatingAssistant(): com.droidance.agent.FloatingAssistantCoordinator
+    fun shell(): com.droidance.core.device.tools.AdbShellExecutor
+    fun proactiveRules(): com.droidance.automation.ProactiveRuleStore
+    fun proactiveCoordinator(): com.droidance.automation.ProactiveCoordinator
+    fun privacyPolicies(): com.droidance.privacy.AppPrivacyPolicyStore
+    fun remoteWorkers(): com.droidance.remote.RemoteWorkerStore
 }
 
 /** Instantiates the existing single Agent graph in the resident shell process. */
@@ -335,6 +342,16 @@ object RuntimeProcessHost {
                     }
                 }
                 "automationAdmin" -> automationAdmin(values)
+                "proactiveAdmin" -> proactiveAdmin(values)
+                "privacyAdmin" -> privacyAdmin(values)
+                "remoteWorkerAdmin" -> remoteWorkerAdmin(values)
+                "clearAssistantData" -> clearAssistantData()
+                "proactiveExternalEvent" -> {
+                    entry.proactiveCoordinator().handleExternalEvent(
+                        requireNotNull(values.getString("event"))
+                    )
+                    Bundle.EMPTY
+                }
                 "permission" -> {
                     val broker = entry.permissions()
                     val id = values.getString("id")!!
@@ -380,13 +397,21 @@ object RuntimeProcessHost {
                 "backupRestore" -> backupRestore(values)
                 "file" -> managedFile(values)
                 "knowledge" -> knowledgeCommand(values)
+                "voiceContacts" -> voiceContactsCommand(values)
                 "events" -> runBlocking { events.exchange(values.getString("operation")!!, values) }
                 "prepareContinuation" -> Bundle().apply {
                     val request = runBlocking {
-                        runtime.prepareInterruptedContinuation(
-                            requireNotNull(values.getString("conversationId")),
-                            requireNotNull(values.getString("turnId"))
-                        )
+                        val conversationId = requireNotNull(values.getString("conversationId"))
+                        val turnId = requireNotNull(values.getString("turnId"))
+                        val modeRaw = values.getString("mode")
+                        if (modeRaw == null) {
+                            runtime.prepareInterruptedContinuation(conversationId, turnId)
+                        } else {
+                            val mode = requireNotNull(
+                                com.droidance.core.agent.TaskRecoveryMode.parse(modeRaw)
+                            ) { "Unsupported task recovery mode" }
+                            runtime.prepareTaskRecovery(conversationId, turnId, mode)
+                        }
                     }
                     if (request != null) putString("request", Json.encodeToString(request))
                 }
@@ -394,6 +419,29 @@ object RuntimeProcessHost {
                 "poll" -> poll(values)
                 "foreground" -> { entry.foreground().update(values.getBoolean("visible")); Bundle() }
                 "viewer" -> { entry.surfaces().setViewerExpanded(values.getBoolean("expanded")); Bundle() }
+                "floatingAssistantMode" -> {
+                    val mode = com.droidance.agent.FloatingAssistantMode.valueOf(
+                        values.getString("mode") ?: error("Missing floating-assistant mode")
+                    )
+                    entry.floatingAssistant().request(mode)
+                    Bundle()
+                }
+                "floatingAssistantStatus" -> Bundle().apply {
+                    putBoolean(
+                        "result",
+                        entry.floatingAssistant().acknowledge(
+                            revision = values.getLong("revision"),
+                            visible = values.getBoolean("visible"),
+                            error = values.getString("error").orEmpty()
+                        )
+                    )
+                }
+                "openMainActivity" -> {
+                    val shell = entry.shell()
+                    val component = shell.escapeForShell("${application.packageName}/com.droidance.MainActivity")
+                    val launched = shell.exec("am start --user 0 -n $component").success
+                    Bundle().apply { putBoolean("result", launched) }
+                }
                 "stop" -> { runtime.stopCurrentMobileUse(values.getString("origin") ?: "user"); Bundle() }
                 "cancel" -> { runtime.cancelCurrentTask(values.getString("taskId"), values.getString("origin") ?: "user"); Bundle() }
                 "mainControl" -> Bundle().apply {
@@ -609,6 +657,102 @@ object RuntimeProcessHost {
             }
         }
 
+        private fun proactiveAdmin(values: Bundle): Bundle {
+            val store = entry.proactiveRules()
+            return Bundle().apply {
+                when (values.getString("operation")) {
+                    "upsert" -> {
+                        val rule = Json.decodeFromString<com.droidance.automation.ProactiveRule>(
+                            requireNotNull(values.getString("rule"))
+                        )
+                        putString("rule", Json.encodeToString(store.upsert(rule)))
+                    }
+                    "delete" -> putBoolean(
+                        "result",
+                        store.delete(requireNotNull(values.getString("id")))
+                    )
+                    "enable" -> putBoolean(
+                        "result",
+                        store.setEnabled(
+                            requireNotNull(values.getString("id")),
+                            values.getBoolean("enabled")
+                        )
+                    )
+                    "run_now" -> putBoolean(
+                        "result",
+                        entry.proactiveCoordinator().runRuleNow(
+                            requireNotNull(values.getString("id"))
+                        )
+                    )
+                    else -> error("Unsupported proactive rule operation")
+                }
+            }
+        }
+
+        private fun privacyAdmin(values: Bundle): Bundle {
+            val store = entry.privacyPolicies()
+            return Bundle().apply {
+                when (values.getString("operation")) {
+                    "upsert" -> {
+                        val policy = Json.decodeFromString<com.droidance.privacy.AppPrivacyPolicy>(
+                            requireNotNull(values.getString("policy"))
+                        )
+                        putString("policy", Json.encodeToString(store.upsert(policy)))
+                    }
+                    "delete" -> putBoolean(
+                        "result",
+                        store.delete(requireNotNull(values.getString("package_name")))
+                    )
+                    else -> error("Unsupported app privacy operation")
+                }
+            }
+        }
+
+        private fun remoteWorkerAdmin(values: Bundle): Bundle {
+            val store = entry.remoteWorkers()
+            return Bundle().apply {
+                when (values.getString("operation")) {
+                    "upsert" -> {
+                        val worker = Json.decodeFromString<com.droidance.remote.RemoteWorkerConfig>(
+                            requireNotNull(values.getString("worker"))
+                        )
+                        putString("worker", Json.encodeToString(store.upsert(worker)))
+                    }
+                    "delete" -> putBoolean(
+                        "result",
+                        store.delete(requireNotNull(values.getString("id")))
+                    )
+                    "enable" -> putBoolean(
+                        "result",
+                        store.setEnabled(
+                            requireNotNull(values.getString("id")),
+                            values.getBoolean("enabled")
+                        )
+                    )
+                    else -> error("Unsupported remote worker operation")
+                }
+            }
+        }
+
+        private fun clearAssistantData(): Bundle {
+            runBlocking {
+                entry.historyDeletion().delete()
+                runtime.withStorageMaintenance {
+                    entry.knowledge().clearAll()
+                    entry.voiceContacts().clear()
+                    entry.proactiveRules().clearAll()
+                    entry.automationStore().definitions.value.map { it.id }.forEach { id ->
+                        entry.automations().delete(id)
+                    }
+                    entry.usage().clearAll()
+                    entry.takeovers().clear()
+                    entry.diagnostics().clearAll()
+                    entry.files().deleteFile("debug/conversation-latest.md")
+                }
+            }
+            return Bundle().apply { putBoolean("result", true) }
+        }
+
         private fun managedFile(args: Bundle): Bundle {
             val files = entry.files()
             val path = args.getString("path").orEmpty()
@@ -683,6 +827,7 @@ object RuntimeProcessHost {
                         args.getBoolean("succeeded")
                     )
                     "delete" -> repository.delete(requireNotNull(args.getString("id")))
+                    "clear" -> repository.clearAll()
                     "replace" -> repository.replaceFromJson(requireNotNull(args.getString("content")))
                     else -> error("Unsupported knowledge operation: $operation")
                 }
@@ -690,6 +835,39 @@ object RuntimeProcessHost {
                     putString("state", repository.exportJson())
                     recordJson?.let { putString("record", it) }
                     putInt("archived", archivedCount)
+                }
+            }
+        }
+
+        private fun voiceContactsCommand(args: Bundle): Bundle {
+            val repository = entry.voiceContacts()
+            val operation = requireNotNull(args.getString("operation"))
+            return runBlocking {
+                when (operation) {
+                    "snapshot" -> Unit
+                    "import" -> {
+                        val mode = runCatching {
+                            com.droidance.voicecontacts.VoiceContactImportMode.valueOf(
+                                args.getString("mode") ?: "MERGE"
+                            )
+                        }.getOrElse {
+                            throw IllegalArgumentException("Invalid voice-contact import mode")
+                        }
+                        repository.importContent(
+                            content = requireNotNull(args.getString("content")),
+                            mode = mode
+                        )
+                    }
+                    "record_correction" -> repository.recordCorrection(
+                        contactId = requireNotNull(args.getString("contact_id")),
+                        alias = requireNotNull(args.getString("alias")),
+                        nowMs = args.getLong("now_ms", System.currentTimeMillis())
+                    ) ?: throw IllegalArgumentException("Voice contact not found")
+                    "clear" -> repository.clear()
+                    else -> throw IllegalArgumentException("Unsupported voice-contact operation")
+                }
+                Bundle().apply {
+                    putString("state", repository.exportJson())
                 }
             }
         }
@@ -851,6 +1029,9 @@ object RuntimeProcessHost {
             putString("turnUsage", Json.encodeToString(entry.usage().turnRecords.value))
             putString("automationDefinitions", Json.encodeToString(entry.automationStore().definitions.value))
             putString("automationOccurrences", Json.encodeToString(entry.automationStore().occurrences.value))
+            putString("proactiveRules", Json.encodeToString(entry.proactiveRules().ownerRules()))
+            putString("privacyPolicies", Json.encodeToString(entry.privacyPolicies().ownerPolicies()))
+            putString("remoteWorkers", Json.encodeToString(entry.remoteWorkers().ownerWorkers()))
             putString("takeovers", Json.encodeToString(entry.takeovers().list()))
             putInt("ownerPid", android.os.Process.myPid())
             putInt("ownerUid", android.os.Process.myUid())
@@ -907,6 +1088,15 @@ object RuntimeProcessHost {
             putString("appTakeoverLiveOutput", runtime.appTakeoverLiveOutput.value)
             putString("streamingOutput", runtime.streamingOutput.value)
             putString("currentActionDetail", runtime.currentActionDetail.value)
+            entry.floatingAssistant().state.value.let { floating ->
+                putBundle("floatingAssistant", Bundle().apply {
+                    putString("mode", floating.mode.name)
+                    putLong("revision", floating.revision)
+                    putLong("appliedRevision", floating.appliedRevision)
+                    putBoolean("windowVisible", floating.windowVisible)
+                    putString("error", floating.error)
+                })
+            }
             val activeId = runtime.taskTiming.value?.turnId?.removePrefix("turn:")
             putString("liveHoldReason", activeId?.let { tasks[it]?.liveInput?.holdReason?.name })
             putBoolean("isPaused", runtime.isPaused.value)

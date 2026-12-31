@@ -341,6 +341,20 @@ internal fun ChatInputBar(
         }
         pendingCameraUri = null
     }
+    val documentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val intake = Intent(context, com.droidance.voice.SharedIntakeActivity::class.java).apply {
+                action = Intent.ACTION_SEND
+                type = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching { context.startActivity(intake) }
+                .onFailure { onError(context.getString(R.string.shared_intake_unreadable)) }
+        }
+    }
     val haptics = rememberAppHaptics()
     LaunchedEffect(view) {
         com.droidance.voice.MainControlIsland.started.collect {
@@ -539,6 +553,14 @@ internal fun ChatInputBar(
                                             }.onFailure { pendingCameraUri = null; onError(context.getString(R.string.composer_camera_failed)) }
                                         },
                                         onPickImage = { imagePicker.launch("image/*") },
+                                        onPickFile = {
+                                            documentPicker.launch(
+                                                arrayOf(
+                                                    "image/*", "application/pdf", "application/json",
+                                                    "text/*", "text/csv", "text/comma-separated-values"
+                                                )
+                                            )
+                                        },
                                         onDismiss = { showAttachments = false },
                                         modelPicker = {
                                             val model = preferences.model ?: modelOptions.firstOrNull()
@@ -851,6 +873,7 @@ private fun AttachmentPanel(
     onChooseSkill: () -> Unit,
     onTakePhoto: () -> Unit,
     onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
     modelPicker: @Composable () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -863,6 +886,9 @@ private fun AttachmentPanel(
         }
         AttachmentOption(stringResource(R.string.composer_camera), painterResource(R.drawable.ic_conversation_camera)) {
             onDismiss(); onTakePhoto()
+        }
+        AttachmentOption(stringResource(R.string.composer_file), rememberVectorPainter(DroidanceIcons.FileText)) {
+            onDismiss(); onPickFile()
         }
         androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))

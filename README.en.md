@@ -136,6 +136,14 @@ See [CONTRIBUTING](CONTRIBUTING.md) for development conventions and validation.
 
 - **Human in the loop**: CAPTCHAs are always left to you. For steps that need your own decision, such as payment, passwords or sign-in authorization, the agent pauses and asks you to take over. You can also take control at any time and hand the task back afterwards.
 - **Scheduled tasks**: one-time, daily, weekly and fixed-interval plans run automatically.
+- **Recoverable tasks**: continue a failed or interrupted task, retry its failed step, or skip that step while preserving the original task and checkpoint.
+- **Demonstration to skill**: demonstrate a workflow once to create a skill draft and a versioned app playbook; app upgrades mark the playbook for review or re-recording.
+- **Proactive triggers**: notification keyword rules and charger connected/disconnected triggers post suggestions by default; automatic execution requires explicit opt-in.
+- **File and document intake**: share images, PDFs, text, JSON and tables from Android's share sheet; PDF pages are rendered as images automatically.
+- **Unified task and model dashboards**: Workbench Tasks shows status, duration, tokens, artifacts and pending approvals; Workbench Models shows success rate, latency, cache hit rate, fallback order and plain-language failure explanations.
+- **Privacy console**: set per-app Allow, No screen or Block policies; protected screens are stopped before screenshots or accessibility text reach the model. Settings includes one-tap clearing of assistant data.
+- **Remote workers**: hand complex work to your own computer or cloud server (Workbench > Approvals > MCP & agents > Remote workers). Worker tokens stay on-device and never reach the model; see `tools/remote_worker_server.py` for a reference server.
+- **Foreground collaboration and floating assistant**: requests that explicitly ask Droidance to float while opening another app run on the physical display with an interactive, draggable window that supports voice/text follow-ups, pause, stop, return and close.
 - **Reusable skills**: save workflows that worked as reusable skills and load them when needed.
 - **System capabilities**: with your permission, it can read and write calendar, contacts, SMS and other system data directly instead of operating the interface for every step.
 - **Live voice control**: operate the main screen with real-time voice through a Shell-hosted control island (no overlay permission required), supporting offline SenseVoice (with Silero VAD) and custom speech APIs. An experimental Skydive mode streams screen video and full-duplex voice directly over WebRTC using the desktop protocol; use cautiously as Android is not yet officially supported.
@@ -232,6 +240,7 @@ Runtime permissions can be revoked in system settings at any time. After wireles
 
 ## 🗺️ Roadmap
 
+- See [ROADMAP.md](ROADMAP.md): 0.6.6 shipped task recovery, skills from demonstrations, the full floating assistant, proactive triggers and versioned app playbooks; 0.6.7 shipped file intake, remote collaboration, the unified task dashboard, the privacy console and model cost analytics.
 - [ ] Pro and Ultra modes: more advanced operations and Geek Mode
 - [ ] Sub-agents: run sub-agent tasks in parallel across virtual spaces
 

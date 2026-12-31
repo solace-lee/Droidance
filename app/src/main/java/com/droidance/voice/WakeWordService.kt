@@ -31,6 +31,8 @@ import com.droidance.agent.AgentRuntime
 import com.droidance.core.agent.MessageSource
 import com.droidance.core.agent.PublicAssistantText
 import com.droidance.core.agent.TurnRequest
+import com.droidance.core.agent.device.ExecutionSpace
+import com.droidance.core.agent.device.ExecutionSpaceRequestPolicy
 import com.droidance.core.model.llm.ModelStreamPlan
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
@@ -249,7 +251,11 @@ class WakeWordService : Service() {
             source = MessageSource.DIRECT,
             rawText = command,
             modelPlan = plan,
-            executionSpace = null,
+            executionSpace = if (ExecutionSpaceRequestPolicy.requiresMainScreen(command)) {
+                ExecutionSpace.MAIN_SCREEN
+            } else {
+                null
+            },
             speakReply = false
         )
         return client.conversation(

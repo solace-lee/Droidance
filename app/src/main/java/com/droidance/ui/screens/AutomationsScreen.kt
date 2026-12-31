@@ -53,6 +53,7 @@ fun AutomationsScreen(
 ) {
     val definitions by viewModel.definitions.collectAsStateWithLifecycle()
     val occurrences by viewModel.occurrences.collectAsStateWithLifecycle()
+    val proactiveRules by viewModel.proactiveRules.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val generating by viewModel.isGeneratingDraft.collectAsStateWithLifecycle()
     val draftError by viewModel.draftError.collectAsStateWithLifecycle()
@@ -60,6 +61,8 @@ fun AutomationsScreen(
     var prompt by rememberSaveable { mutableStateOf(initialPrompt) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<AutomationDefinition?>(null) }
+    var proactiveEditor by remember { mutableStateOf(false) }
+    var pendingProactiveDelete by remember { mutableStateOf<ProactiveRule?>(null) }
     var filter by rememberSaveable { mutableStateOf(AutomationListFilter.ALL) }
 
     LaunchedEffect(initialPrompt) {
@@ -128,6 +131,15 @@ fun AutomationsScreen(
                         onGenerate = { viewModel.generateDraft(prompt) },
                         onManual = { viewModel.startManualDraft(prompt) })
                 }
+                item(key = "proactive-rules") {
+                    ProactiveRulesSection(
+                        rules = proactiveRules,
+                        onAdd = { proactiveEditor = true },
+                        onToggle = viewModel::setProactiveEnabled,
+                        onRun = viewModel::runProactiveNow,
+                        onDelete = { pendingProactiveDelete = it }
+                    )
+                }
                 item {
                     var menu by remember { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -178,6 +190,250 @@ fun AutomationsScreen(
             onConfirm = { viewModel.delete(definition.id); pendingDelete = null },
             dismissLabel = stringResource(R.string.common_cancel))
     }
+    pendingProactiveDelete?.let { rule ->
+        DroidanceDialog(
+            onDismissRequest = { pendingProactiveDelete = null },
+            title = stringResource(R.string.proactive_delete_title),
+            text = stringResource(R.string.proactive_delete_body, rule.title),
+            confirmLabel = stringResource(R.string.common_delete),
+            destructive = true,
+            onConfirm = {
+                viewModel.deleteProactive(rule.id)
+                pendingProactiveDelete = null
+            },
+            dismissLabel = stringResource(R.string.common_cancel)
+        )
+    }
+    if (proactiveEditor) {
+        ProactiveRuleEditorDialog(
+            onDismiss = { proactiveEditor = false },
+            onSave = { title, instruction, triggerType, packageFilter, keyword, exclude, autoRun ->
+                viewModel.createProactiveRule(
+                    title = title,
+                    instruction = instruction,
+                    triggerType = triggerType,
+                    packageFilter = packageFilter,
+                    keyword = keyword,
+                    excludeKeyword = exclude,
+                    autoRun = autoRun
+                )
+                proactiveEditor = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProactiveRulesSection(
+    rules: List<ProactiveRule>,
+    onAdd: () -> Unit,
+    onToggle: (String, Boolean) -> Unit,
+    onRun: (String) -> Unit,
+    onDelete: (ProactiveRule) -> Unit
+) {
+    Surface(
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = com.droidance.ui.components.droidanceCardBorder()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        stringResource(R.string.proactive_section_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        stringResource(R.string.proactive_section_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onAdd) {
+                    Icon(DroidanceIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.proactive_add))
+                }
+            }
+            if (rules.isEmpty()) {
+                Text(
+                    stringResource(R.string.proactive_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                rules.forEachIndexed { index, rule ->
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(rule.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                stringResource(proactiveTriggerLabel(rule.triggerType)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rule.packageFilter.isNotBlank()) Text(
+                                stringResource(R.string.proactive_rule_filter, rule.packageFilter),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rule.keyword.isNotBlank()) Text(
+                                stringResource(R.string.proactive_rule_keywords, rule.keyword),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rule.autoRun) Text(
+                                stringResource(R.string.proactive_auto_run),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = { onRun(rule.id) }) {
+                            Icon(DroidanceIcons.Play, stringResource(R.string.proactive_run_now), Modifier.size(18.dp))
+                        }
+                        Switch(
+                            checked = rule.enabled,
+                            onCheckedChange = { onToggle(rule.id, it) }
+                        )
+                        IconButton(onClick = { onDelete(rule) }) {
+                            Icon(
+                                DroidanceIcons.Trash,
+                                stringResource(R.string.common_delete),
+                                Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProactiveRuleEditorDialog(
+    onDismiss: () -> Unit,
+    onSave: (
+        String,
+        String,
+        ProactiveTriggerType,
+        String,
+        String,
+        String,
+        Boolean
+    ) -> Unit
+) {
+    var title by rememberSaveable { mutableStateOf("") }
+    var instruction by rememberSaveable { mutableStateOf("") }
+    var triggerType by remember { mutableStateOf(ProactiveTriggerType.NOTIFICATION) }
+    var packageFilter by rememberSaveable { mutableStateOf("") }
+    var keyword by rememberSaveable { mutableStateOf("") }
+    var excludeKeyword by rememberSaveable { mutableStateOf("") }
+    var autoRun by rememberSaveable { mutableStateOf(false) }
+    DroidanceDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.proactive_add),
+        confirmLabel = stringResource(R.string.automation_save),
+        confirmEnabled = title.isNotBlank() && instruction.isNotBlank(),
+        onConfirm = {
+            onSave(
+                title,
+                instruction,
+                triggerType,
+                packageFilter,
+                keyword,
+                excludeKeyword,
+                autoRun
+            )
+        },
+        dismissLabel = stringResource(R.string.common_cancel)
+    ) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it.take(160) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.proactive_rule_title)) },
+            singleLine = true,
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        OutlinedTextField(
+            value = instruction,
+            onValueChange = { instruction = it.take(4_000) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.proactive_rule_instruction)) },
+            minLines = 3,
+            maxLines = 6,
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        Text(
+            stringResource(R.string.proactive_rule_trigger_type),
+            style = MaterialTheme.typography.labelLarge
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ProactiveTriggerType.entries.forEach { type ->
+                FilterChip(
+                    selected = triggerType == type,
+                    onClick = { triggerType = type },
+                    label = { Text(stringResource(proactiveTriggerLabel(type))) }
+                )
+            }
+        }
+        if (triggerType == ProactiveTriggerType.NOTIFICATION) {
+            OutlinedTextField(
+                value = packageFilter,
+                onValueChange = { packageFilter = it.take(160) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_package_filter)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+            OutlinedTextField(
+                value = keyword,
+                onValueChange = { keyword = it.take(200) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_keyword)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+            OutlinedTextField(
+                value = excludeKeyword,
+                onValueChange = { excludeKeyword = it.take(200) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_exclude_keyword)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.proactive_auto_run), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.proactive_auto_run_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = autoRun, onCheckedChange = { autoRun = it })
+        }
+    }
+}
+
+private fun proactiveTriggerLabel(type: ProactiveTriggerType): Int = when (type) {
+    ProactiveTriggerType.NOTIFICATION -> R.string.proactive_trigger_notification
+    ProactiveTriggerType.CHARGING_CONNECTED -> R.string.proactive_trigger_charging_connected
+    ProactiveTriggerType.CHARGING_DISCONNECTED -> R.string.proactive_trigger_charging_disconnected
 }
 
 @Composable

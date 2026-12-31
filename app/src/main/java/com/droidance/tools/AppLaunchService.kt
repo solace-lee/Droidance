@@ -26,6 +26,8 @@ import com.droidance.core.agent.device.AppLaunchMode
 import com.droidance.core.device.agent.device.DeviceBackend
 import com.droidance.config.DeepLinkKnowledgeStore
 import com.droidance.core.device.config.InstalledAppsManager
+import com.droidance.privacy.AppPrivacyMode
+import com.droidance.privacy.AppPrivacyPolicyStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -48,6 +50,7 @@ class AppLaunchService(
     private val executionContextStore: ExecutionContextStore,
     private val deviceBackend: DeviceBackend,
     private val deepLinkKnowledgeStore: DeepLinkKnowledgeStore,
+    private val privacyPolicies: AppPrivacyPolicyStore,
     private val appendLocalValidation: (ToolExecutionResult, LocalActionEvidence.ValidationResult?) -> ToolExecutionResult,
     private val isDeepLinkEnabled: () -> Boolean = { false },
     private val launchSettlePolicy: (live: Boolean) -> LaunchSettlePolicy = { LaunchSettlePolicy() }
@@ -122,6 +125,7 @@ class AppLaunchService(
                 excludedRouteIds = deepLinkKnowledgeStore.unavailableRouteIds(executionContextStore.requireCurrent().backendSessionId)
             )?.route?.packageName
         }
+        privacyBlocked(packageName)?.let { return it }
         if (!routeAction.isNullOrBlank()) {
             if (!isDeepLinkEnabled()) {
                 return toolRejection(
@@ -228,6 +232,7 @@ class AppLaunchService(
         resolution: DeepLinkKnowledgeStore.DeepLinkResolution,
         launchMode: AppLaunchMode
     ): ToolExecutionResult {
+        privacyBlocked(resolution.route.packageName)?.let { return it }
         val resolved = resolution.resolvedUri
         val hasUriScheme = android.net.Uri.parse(resolved).scheme != null
         val target = resolveExplicitIntent(resolved.takeIf { hasUriScheme },
@@ -316,6 +321,7 @@ class AppLaunchService(
                 "issue" to "app_or_intent_target_required"
             )
         }
+        privacyBlocked(packageName)?.let { return it }
         installedAppsManager.packagesAwait(packageName)
         val cachedTarget = installedAppsManager.currentSnapshot().apps.firstOrNull { it.packageName == packageName }?.launchTarget
         if (cachedTarget != null && runCatching {
@@ -472,6 +478,7 @@ class AppLaunchService(
                 "action_parameter_type" to "android_intent_action",
                 "public_title_field" to "action_title"
             )
+        privacyBlocked(resolvedTarget.packageName)?.let { return it }
         val execution = executionContextStore.requireCurrent()
         inaccessibleTarget(resolvedTarget)?.let { return it }
         val expectedPackage = packageName
@@ -679,6 +686,21 @@ class AppLaunchService(
         val current = foreground ?: "unknown"
         val channelMarker = if (foreground == null) " ${SidecarInputController.CHANNEL_UNAVAILABLE_MARKER}" else ""
         return "target=${packageName ?: "unknown"}, current=$current$channelMarker"
+    }
+
+    private fun privacyBlocked(packageName: String?): ToolExecutionResult? {
+        val pkg = packageName?.trim()?.takeIf(String::isNotBlank) ?: return null
+        val policy = privacyPolicies.policyFor(pkg) ?: return null
+        if (policy.mode != AppPrivacyMode.BLOCK) return null
+        return ToolProtocolResult.notExecuted(
+            code = "APP_PRIVACY_BLOCKED",
+            retryable = false,
+            details = buildJsonObject {
+                put("package", JsonPrimitive(pkg))
+                put("policy", JsonPrimitive(policy.mode.name))
+                put("reason", JsonPrimitive("Blocked by the Droidance app privacy policy"))
+            }
+        )
     }
 
     private fun toolRejection(

@@ -75,7 +75,8 @@ class OperationRecorder @Inject constructor(
         val goal: String = "",
         val packageName: String = "",
         val appLabel: String = "",
-        val captureMode: String = USER_DEMONSTRATION_CAPTURE_MODE
+        val captureMode: String = USER_DEMONSTRATION_CAPTURE_MODE,
+        val appVersion: String = ""
     )
 
     @Serializable
@@ -120,6 +121,7 @@ class OperationRecorder @Inject constructor(
     @Volatile private var activeSessionId: String? = null
     @Volatile private var latestCompletedSessionId: String? = null
     @Volatile private var latestPackageName: String = ""
+    @Volatile private var activeAppVersion: String = ""
     @Volatile private var latestEventFailure: Throwable? = null
     @Volatile private var lastProjectedCompletedSessionId: String? = null
 
@@ -131,6 +133,7 @@ class OperationRecorder @Inject constructor(
         actionIndex.set(0)
         lastTargetAction = 0
         latestPackageName = ""
+        activeAppVersion = info.appVersion
         latestEventFailure = null
         recordingStartTime = System.currentTimeMillis()
         activeSessionId = sessionId
@@ -143,6 +146,12 @@ class OperationRecorder @Inject constructor(
                 packageName = info.packageName.takeIf(String::isNotBlank),
                 appLabel = info.appLabel.takeIf(String::isNotBlank)
             )
+            if (info.appVersion.isNotBlank()) {
+                fileManager.writeFile(
+                    "learning/$sessionId/session_meta.txt",
+                    "app_version=${info.appVersion}\npackage_name=${info.packageName}\n"
+                )
+            }
             refreshLiveProjection(sessionId)
         }.onFailure {
             failSession(sessionId, "start", it)
@@ -370,6 +379,7 @@ class OperationRecorder @Inject constructor(
         _operations.value = emptyList()
         _state.value = RecordingState.IDLE
         _sessionInfo.value = LearningSessionInfo()
+        activeAppVersion = ""
     }
 
     @Synchronized
@@ -471,7 +481,8 @@ class OperationRecorder @Inject constructor(
             goal = projection.started.goal.orEmpty(),
             packageName = projection.started.packageName.orEmpty(),
             appLabel = projection.started.appLabel.orEmpty(),
-            captureMode = projection.started.captureMode
+            captureMode = projection.started.captureMode,
+            appVersion = activeAppVersion
         )
         _operations.value = projection.actions.map(::toRecordedOperation)
         _state.value = if (projection.completed == null) {

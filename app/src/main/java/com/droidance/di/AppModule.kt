@@ -56,6 +56,13 @@ object AppModule {
         com.droidance.core.agent.ports.TaskRuntimeInfo(com.droidance.BuildConfig.VERSION_NAME, android.os.SystemClock::elapsedRealtime)
 
     @Provides
+    @Singleton
+    fun provideNetworkRecoveryPort(
+        @ApplicationContext context: Context
+    ): com.droidance.core.agent.ports.NetworkRecoveryPort =
+        com.droidance.agent.AndroidNetworkRecoveryPort(context)
+
+    @Provides
     fun provideConversationTaskRuntime(runtime: com.droidance.agent.AgentRuntime):
         com.droidance.agent.ConversationTaskRuntime = runtime
 

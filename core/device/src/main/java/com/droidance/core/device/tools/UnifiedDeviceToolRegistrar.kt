@@ -56,6 +56,9 @@ class UnifiedDeviceToolRegistrar(
     private val shellPolicy: com.droidance.core.agent.config.ShellExecutionPolicy,
     private val textInputClearDescription: String,
     private val screenActDescription: String,
+    private val manageFloatingWindow: suspend (String) -> ToolExecutionResult = {
+        ToolProtocolResult.notExecuted("FLOATING_ASSISTANT_UNAVAILABLE", true)
+    },
     private val mutateContent: suspend (String) -> ToolExecutionResult = {
         ToolProtocolResult.notExecuted("NOT_IMPLEMENTED", false)
     }
@@ -195,10 +198,17 @@ class UnifiedDeviceToolRegistrar(
             name = name,
             description = androidActDescription,
             parameters = linkedMapOf(
-                "op" to ToolParameter("string", "Native action operation.", true, listOf("open", "content", "keyboard"))
+                "op" to ToolParameter("string", "Native action operation.", true, listOf("open", "content", "keyboard", "window"))
             ).apply {
                 putAll(OpenAppToolSchema.parameters)
                 put("effect_key", EffectCheckpointLedger.keyParameter)
+                put("state", ToolParameter(
+                    "string",
+                    "For op=window: floating keeps an interactive Droidance assistant window above other apps; hidden closes it after any active task finishes. Requires a MAIN_SCREEN execution for floating.",
+                    false,
+                    listOf("floating", "hidden"),
+                    requiredWhen = mapOf("op" to listOf("window"))
+                ))
                 put("action", ToolParameter("string", "ContentProvider mutation for op=content only. For op=open use intent_action; put the user-facing operation label in action_title.", false,
                     listOf("insert", "update", "delete", "batch"), requiredWhen = mapOf("op" to listOf("content"))))
                 put("values", ToolParameter("object", "Key-value map of content values for op=content.", false))
@@ -235,6 +245,7 @@ class UnifiedDeviceToolRegistrar(
                     else ToolProtocolResult.failed(result.diagnosticCode ?: "NATIVE_KEYBOARD_UNAVAILABLE", false,
                         details = buildJsonObject { put("message", JsonPrimitive(result.message)) })
                 }
+                "window" -> manageFloatingWindow(payload)
                 else -> ToolProtocolResult.invalidArgument("op", "unsupported_value", operation)
             }
         }

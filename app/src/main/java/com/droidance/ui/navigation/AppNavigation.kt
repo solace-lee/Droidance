@@ -161,6 +161,9 @@ fun AppNavigation(
     var onboardingFinished by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(onboardingComplete == true) }
     val normalizedInitialPrompt = initialPrompt?.trim()?.takeIf { it.isNotBlank() }
     val initialResultConversationId = remember { resultConversationId }
+    var handledInitialPrompt by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(normalizedInitialPrompt)
+    }
 
     // 启动决策：任务正在跑 → resume；有历史对话 → resume 最近一条；否则新建
     val startDestination = remember(normalizedInitialPrompt, initialAutoSend, lastConversationId) {
@@ -179,6 +182,16 @@ fun AppNavigation(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: ""
     val isChatRoute = currentRoute.startsWith("home/chat") || currentRoute.startsWith("home/new-chat")
+    LaunchedEffect(normalizedInitialPrompt) {
+        val prompt = normalizedInitialPrompt ?: return@LaunchedEffect
+        if (prompt == handledInitialPrompt) return@LaunchedEffect
+        handledInitialPrompt = prompt
+        drawerState.close()
+        navController.navigate(SubRoutes.buildNewChatRoute(prompt, autoSend = false)) {
+            popUpTo(navController.graph.id)
+            launchSingleTop = true
+        }
+    }
     val showConnectionFeedback = onboardingFinished &&
         !currentRoute.startsWith(SubRoutes.AIR_PAIRING) && currentRoute != SubRoutes.DEVICE_CONNECTION && lifecycle == Lifecycle.State.RESUMED
     LaunchedEffect(connectionViewModel, context, showConnectionFeedback) {

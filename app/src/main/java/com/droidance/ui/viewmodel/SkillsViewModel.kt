@@ -52,6 +52,8 @@ class SkillsViewModel @Inject constructor(
     private var initialEditor: SkillEditorState? = null
     private val _assessments = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val assessments: StateFlow<Map<String, List<String>>> = _assessments
+    private val _staleSkills = MutableStateFlow<Set<String>>(emptySet())
+    val staleSkills: StateFlow<Set<String>> = _staleSkills
     private val draftPreferences = context.getSharedPreferences("skill-authoring", Context.MODE_PRIVATE)
     private val _autoDraft = MutableStateFlow(draftPreferences.getBoolean("auto_draft", false))
     val autoDraft: StateFlow<Boolean> = _autoDraft
@@ -73,6 +75,18 @@ class SkillsViewModel @Inject constructor(
             _skills.value = loaded
             _assessments.value = withContext(Dispatchers.IO) {
                 loaded.associate { it.selectionKey to skillEngine.assessments(it.id, it.isDraft) }
+            }
+            _staleSkills.value = withContext(Dispatchers.IO) {
+                loaded.asSequence().filterNot(SkillInfo::isReadOnly).mapNotNull { skill ->
+                    val mismatch = skill.appVersions.any { (packageName, recordedVersion) ->
+                        val currentVersion = runCatching {
+                            val info = context.packageManager.getPackageInfo(packageName, 0)
+                            "${info.versionName.orEmpty().ifBlank { "unknown" }}(${info.longVersionCode})"
+                        }.getOrNull()
+                        currentVersion != recordedVersion
+                    }
+                    skill.selectionKey.takeIf { mismatch }
+                }.toSet()
             }
             _loadStatus.value = SkillsLoadStatus.READY
             if (_operationFailure.value?.messageRes == R.string.runtime_unavailable_error) {

@@ -308,13 +308,13 @@ internal object ToolRiskPolicy {
         DeviceToolNames.ANDROID_ACT, DeviceToolNames.SCREEN_ACT -> ToolCapability.DEVICE_CONTROL
         "code", "workspace", "notes", "task_memo", "load_tools" -> ToolCapability.WORKSPACE
         "subagent" -> ToolCapability.KNOWLEDGE
-        "mcp" -> ToolCapability.NETWORK
+        "mcp", "remote_task" -> ToolCapability.NETWORK
         "recall_skill", "save_skill", "read_skill_file", "skill_source", "verify_skill",
         "run_skill", "session_read", "session_search", "update_memory", "knowledge", "self_status", "experience",
         "effect_checkpoint" -> ToolCapability.KNOWLEDGE
         "wait", "ask_human", "report_result", "present_result_card", "done" -> ToolCapability.COMPLETION
         "program" -> ToolCapability.CODE_EXECUTION
-        "automation" -> ToolCapability.AUTOMATION
+        "automation", "proactive" -> ToolCapability.AUTOMATION
         "shell" -> ToolCapability.SHELL
         "read_notifications", "read_sms", "click_notification", "dismiss_notification" -> ToolCapability.PERSONAL_DATA
         "send_sms", "make_call" -> ToolCapability.EXTERNAL_COMMUNICATION
@@ -335,6 +335,14 @@ internal object ToolRiskPolicy {
     }.getOrNull()
 
     private fun actionSummary(toolName: String, arguments: String, operation: String?): String {
+        if (toolName == "knowledge" && operation == "import_voice_contacts") {
+            val path = runCatching {
+                Json.parseToJsonElement(arguments).jsonObject["path"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()?.trim().orEmpty()
+            if (path.isNotBlank()) {
+                return "knowledge · import_voice_contacts · ${path.take(180)}"
+            }
+        }
         if (toolName == "mcp") {
             val server = runCatching {
                 Json.parseToJsonElement(arguments).jsonObject["server_id"]?.jsonPrimitive?.contentOrNull

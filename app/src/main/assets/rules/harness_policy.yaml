@@ -30,6 +30,9 @@ runtime_thresholds:
   manual_takeover_transition_debounce_ms: 1500
   llm_transient_retry_limit: 2
   llm_transient_retry_backoff_ms: 2000
+  # When a model request fails during a network outage, wait for connectivity before retrying.
+  # 0 disables network-aware waiting; llm_transient_retry_limit still bounds other retries.
+  llm_network_recovery_timeout_ms: 180000
   # A decision and its transient retries share one monotonic recovery budget.
   llm_recovery_timeout_ms: 600000
   # Let providers finish loading and processing the prompt within the round budget.
@@ -245,16 +248,22 @@ tool_safety:
       approval_scope: TASK
       tools:
         - mcp
+        - remote_task
       operations:
         - call
-      reason: Calling an external MCP tool can send data to a remote service and change remote state.
+        - submit
+        - approve
+        - deny
+        - cancel
+      reason: Calling an external MCP tool or remote worker can send data to a remote service and change remote state.
     - capability: PERSONAL_DATA
       approval_scope: TASK
       tools:
         - knowledge
       operations:
         - import_contacts
-      reason: Importing phone contacts copies personal directory data into the local knowledge base.
+        - import_voice_contacts
+      reason: Importing phone contacts or a voice-contact dictionary copies personal directory data into private local storage.
   shell_destructive_patterns:
     - '(^|\s)rm\s+-'
     - '(^|\s)rm\s+'

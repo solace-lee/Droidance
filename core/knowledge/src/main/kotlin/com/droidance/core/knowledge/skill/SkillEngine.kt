@@ -550,6 +550,16 @@ class SkillEngine @Inject constructor(
                 locale to label
             }
         } ?: emptyMap()
+        fun stringMap(key: String): Map<String, String> = values[key]?.let { value ->
+            require(value is Map<*, *>) { "SKILL_METADATA_MAP_INVALID" }
+            value.entries.associate { (entryKey, entryValue) ->
+                require(entryKey is String && entryKey.isNotBlank() &&
+                    entryValue is String && entryValue.isNotBlank()) {
+                    "SKILL_METADATA_MAP_INVALID"
+                }
+                entryKey to entryValue
+            }
+        } ?: emptyMap()
         val name = string("name")
         require(validId(name) && (id.isEmpty() || id == name)) { "SKILL_NAME_INVALID" }
         val description = string("description")
@@ -569,7 +579,8 @@ class SkillEngine @Inject constructor(
             source = string("source", "user"), appsRequired = list("apps_required"),
             requiredCapabilities = list("required_capabilities"), parameters = params, isDraft = draft,
             displayNames = localized("display_names"), displayDescriptions = localized("display_descriptions"),
-            rawContent = lines.drop(end + 1).joinToString("\n").trim())
+            rawContent = lines.drop(end + 1).joinToString("\n").trim(),
+            appVersions = stringMap("app_versions"))
     }
 
     private fun document(skill: SkillInfo): String = buildString {
@@ -585,6 +596,9 @@ class SkillEngine @Inject constructor(
         appendLine("apps_required: ${JsonArray(skill.appsRequired.map(::JsonPrimitive))}")
         appendLine("required_capabilities: ${JsonArray(skill.requiredCapabilities.map(::JsonPrimitive))}")
         appendLine("parameters: ${skill.parameters}")
+        if (skill.appVersions.isNotEmpty()) {
+            appendLine("app_versions: ${JsonObject(skill.appVersions.toSortedMap().mapValues { JsonPrimitive(it.value) })}")
+        }
         appendLine("---\n")
         appendLine(skill.rawContent)
     }
@@ -610,7 +624,8 @@ data class SkillInfo(
     val parameters: JsonObject = JsonObject(emptyMap()), val files: List<String> = emptyList(),
     val isDraft: Boolean = false, val hasInstalledVersion: Boolean = false, val revision: String = "", val rawContent: String,
     val displayNames: Map<String, String> = emptyMap(), val displayDescriptions: Map<String, String> = emptyMap(),
-    val recentFeedback: SkillCandidateFeedback? = null
+    val recentFeedback: SkillCandidateFeedback? = null,
+    val appVersions: Map<String, String> = emptyMap()
 ) {
     val isReadOnly: Boolean get() = source == "system"
     val selectionKey: String get() = "$id:$isDraft"

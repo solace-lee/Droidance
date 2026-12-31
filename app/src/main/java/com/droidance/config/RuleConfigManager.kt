@@ -51,7 +51,7 @@ class RuleConfigManager @Inject constructor(
         private const val ASSET_DIR = "rules"
         private const val OVERRIDE_DIR = "rules/overrides"
         private const val VERSION_FILE = "rules/RULES_VERSION"
-        private const val BUILTIN_VERSION = "2026-09-14-2"
+        private const val BUILTIN_VERSION = "2026-12-16-1"
         private const val HARNESS_POLICY_FILE = "harness_policy.yaml"
         private const val HARNESS_PROMPTS_FILE = "harness_prompts.yaml"
         private const val TOOL_CONTRACTS_FILE = "tool_contracts.yaml"

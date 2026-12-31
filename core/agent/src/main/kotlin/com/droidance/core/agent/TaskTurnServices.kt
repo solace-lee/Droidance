@@ -46,7 +46,8 @@ internal class TaskTurnServices @Inject constructor(
     internal val durableContextCheckpointCoordinator: DurableContextCheckpointCoordinator,
     internal val eventStore: AgentEventStore,
     internal val blobStore: BlobStore,
-    internal val runtimeInfo: com.droidance.core.agent.ports.TaskRuntimeInfo
+    internal val runtimeInfo: com.droidance.core.agent.ports.TaskRuntimeInfo,
+    internal val networkRecovery: com.droidance.core.agent.ports.NetworkRecoveryPort
     ) {
     internal val MAX_TASK_NOTE_CHARS = 4000
     internal val workspaceContextReader = TaskWorkspace(eventStore, blobStore)

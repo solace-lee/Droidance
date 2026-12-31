@@ -564,6 +564,33 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** 一键清理助手数据：对话、知识、联系人词典、触发规则、定时任务、统计与日志。 */
+    fun clearAllAssistantData() {
+        if (dataBusy) return
+        _uiState.update { it.copy(dataClearing = DataClearTarget.ALL, dataActionMessage = "") }
+        appScope.launch(Dispatchers.IO) {
+            val result = try {
+                agentRuntime.clearAssistantData()
+                displayCache.invalidate(null)
+                Result.success(Unit)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(dataClearing = null) }
+                throw cancelled
+            } catch (error: Exception) { Result.failure(error) }
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        dataClearing = null,
+                        dataActionMessage = systemSettingsNavigator.getString(
+                            if (result.isSuccess) R.string.settings_clear_all_done
+                            else R.string.settings_clear_all_failed
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun refreshServiceStatus() {
         airModePairingManager.refreshPairingNotificationIfAwaiting()
         checkServiceStatus()
@@ -578,7 +605,7 @@ class SettingsViewModel @Inject constructor(
 /**
  * 设置页面 UI 状态（简化版，AI 配置已移至 ProviderConfigManager）
  */
-enum class DataClearTarget { CONVERSATIONS, LOGS }
+enum class DataClearTarget { CONVERSATIONS, LOGS, ALL }
 
 data class SettingsUiState(
     // 服务状态

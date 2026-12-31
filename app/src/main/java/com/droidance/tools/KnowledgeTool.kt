@@ -18,8 +18,16 @@ import com.droidance.core.knowledge.device.DeviceKnowledgeStatus
 import com.droidance.core.model.llm.models.ToolDefinition
 import com.droidance.core.model.llm.models.ToolParameter
 import com.droidance.knowledge.LocalDeviceKnowledgeRepository
+import com.droidance.voicecontacts.LocalVoiceContactRepository
+import com.droidance.voicecontacts.VoiceContactImportMode
+import com.droidance.voicecontacts.VoiceContactLimits
+import com.droidance.voicecontacts.VoiceContactSummary
+import com.droidance.voicecontacts.VoiceContactText
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -36,6 +44,7 @@ import kotlinx.serialization.json.put
 /** Agent-facing control surface for the same local knowledge store shown in Workbench. */
 class KnowledgeTool(
     private val repository: LocalDeviceKnowledgeRepository,
+    private val voiceContacts: LocalVoiceContactRepository,
     private val description: String,
     private val queryContent: suspend (String) -> ToolExecutionResult,
     private val scope: () -> TurnEventScope,
@@ -55,10 +64,33 @@ class KnowledgeTool(
                     "Knowledge store operation.",
                     true,
                     enumValues = listOf(
-                        "search", "list", "upsert", "verify", "archive", "import_contacts"
+                        "search", "list", "upsert", "verify", "archive", "import_contacts",
+                        "import_voice_contacts", "resolve_voice_contact",
+                        "record_voice_correction", "voice_contacts_status"
                     )
                 ),
                 "query" to ToolParameter("string", "Search query for op=search.", false),
+                "path" to ToolParameter(
+                    "string",
+                    "Absolute local path to a JSON voice-contact dictionary for op=import_voice_contacts.",
+                    false
+                ),
+                "mode" to ToolParameter(
+                    "string",
+                    "Voice-contact import mode. Defaults to merge.",
+                    false,
+                    enumValues = listOf("merge", "replace")
+                ),
+                "contact_id" to ToolParameter(
+                    "string",
+                    "Voice-contact id returned by resolve_voice_contact.",
+                    false
+                ),
+                "alias" to ToolParameter(
+                    "string",
+                    "User-confirmed spoken alias to associate with contact_id.",
+                    false
+                ),
                 "id" to ToolParameter("string", "Existing knowledge id for update, verify or archive.", false),
                 "kind" to ToolParameter(
                     "string",
@@ -122,6 +154,10 @@ class KnowledgeTool(
                 "verify" -> verify(input)
                 "archive" -> archive(input)
                 "import_contacts" -> importContacts()
+                "import_voice_contacts" -> importVoiceContacts(input)
+                "resolve_voice_contact" -> resolveVoiceContact(input)
+                "record_voice_correction" -> recordVoiceCorrection(input)
+                "voice_contacts_status" -> voiceContactsStatus()
                 else -> ToolProtocolResult.invalidArgument("op", "unsupported_operation", operation)
             }
         } catch (cancelled: CancellationException) {
@@ -343,6 +379,118 @@ class KnowledgeTool(
             put("truncated", hasMore)
         }
         return success(payload, changed = imported.records.isNotEmpty() || imported.archivedCount > 0)
+    }
+
+    private suspend fun importVoiceContacts(input: JsonObject): ToolExecutionResult {
+        val path = input.text("path") ?: return ToolProtocolResult.missingArgument("path")
+        if (path.length > 1_024) return ToolProtocolResult.invalidArgument("path", "too_long")
+        val file = File(path)
+        if (!file.isAbsolute) return ToolProtocolResult.invalidArgument("path", "must_be_absolute")
+        if (!file.isFile) {
+            return ToolProtocolResult.failed("VOICE_CONTACTS_FILE_NOT_FOUND", retryable = true)
+        }
+        if (file.length() > VoiceContactLimits.MAX_IMPORT_BYTES) {
+            return ToolProtocolResult.invalidArgument("path", "file_too_large")
+        }
+        val mode = when (val raw = input.text("mode")?.lowercase()) {
+            null, "merge" -> VoiceContactImportMode.MERGE
+            "replace" -> VoiceContactImportMode.REPLACE
+            else -> return ToolProtocolResult.invalidArgument("mode", "unsupported_value", raw)
+        }
+        val content = withContext(Dispatchers.IO) {
+            runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        } ?: return ToolProtocolResult.failed("VOICE_CONTACTS_FILE_READ_FAILED", retryable = true)
+        if (content.toByteArray(Charsets.UTF_8).size > VoiceContactLimits.MAX_IMPORT_BYTES) {
+            return ToolProtocolResult.invalidArgument("path", "file_too_large")
+        }
+        val state = voiceContacts.importContent(content, mode)
+        val payload = buildJsonObject {
+            put("operation", "import_voice_contacts")
+            put("store", "voice_contact_lexicon")
+            put("persistence_confirmed", true)
+            put("mode", mode.name.lowercase())
+            put("stats", voiceContactSummaryJson(state.summary))
+        }
+        return success(payload, changed = state.contacts.isNotEmpty())
+    }
+
+    private suspend fun resolveVoiceContact(input: JsonObject): ToolExecutionResult {
+        val query = input.text("query") ?: return ToolProtocolResult.missingArgument("query")
+        if (query.length > 500) return ToolProtocolResult.invalidArgument("query", "too_long")
+        val limit = (input.int("limit") ?: 5).coerceIn(1, 5)
+        val resolution = voiceContacts.resolve(query, limit)
+        val payload = buildJsonObject {
+            put("operation", "resolve_voice_contact")
+            put("store", "voice_contact_lexicon")
+            put("status", resolution.status.name.lowercase())
+            put("requires_confirmation", resolution.requiresConfirmation)
+            put("candidate_count", resolution.candidates.size)
+            put("candidates", buildJsonArray {
+                resolution.candidates.forEach { candidate ->
+                    add(buildJsonObject {
+                        put("contact_id", candidate.contactId)
+                        put("display_name", candidate.displayName)
+                        put("matched_alias", candidate.matchedAlias)
+                        put("matched_source", candidate.matchedSource)
+                        put("match_type", candidate.matchType.name.lowercase())
+                        put("confidence", candidate.confidence)
+                        put("explicit_target", candidate.explicitTarget)
+                        put("correction", candidate.correction)
+                    })
+                }
+            })
+        }
+        return success(payload)
+    }
+
+    private suspend fun recordVoiceCorrection(input: JsonObject): ToolExecutionResult {
+        val contactId = input.text("contact_id")
+            ?: return ToolProtocolResult.missingArgument("contact_id")
+        val alias = input.text("alias") ?: return ToolProtocolResult.missingArgument("alias")
+        if (alias.length > 120) return ToolProtocolResult.invalidArgument("alias", "too_long")
+        if (VoiceContactText.normalizeText(alias).isBlank()) {
+            return ToolProtocolResult.invalidArgument("alias", "must_contain_letters_or_digits")
+        }
+        val saved = voiceContacts.recordCorrection(contactId, alias)
+            ?: return ToolProtocolResult.notExecuted("VOICE_CONTACT_NOT_FOUND", retryable = false)
+        val summary = voiceContacts.state.value.summary
+        val payload = buildJsonObject {
+            put("operation", "record_voice_correction")
+            put("store", "voice_contact_lexicon")
+            put("persistence_confirmed", true)
+            put("correction", buildJsonObject {
+                put("contact_id", saved.contactId)
+                put("alias", saved.alias)
+                put("compact_pinyin", saved.compactPinyin)
+                put("initials", saved.initials)
+                put("use_count", saved.useCount)
+            })
+            put("stats", voiceContactSummaryJson(summary))
+        }
+        return success(payload, changed = true)
+    }
+
+    private fun voiceContactsStatus(): ToolExecutionResult {
+        val summary = voiceContacts.state.value.summary
+        val payload = buildJsonObject {
+            put("operation", "voice_contacts_status")
+            put("store", "voice_contact_lexicon")
+            put("imported", !summary.isEmpty)
+            put("stats", voiceContactSummaryJson(summary))
+        }
+        return success(payload)
+    }
+
+    private fun voiceContactSummaryJson(summary: VoiceContactSummary): JsonObject = buildJsonObject {
+        put("contact_count", summary.contactCount)
+        put("alias_count", summary.aliasCount)
+        put("pronunciation_count", summary.pronunciationCount)
+        put("ambiguous_group_count", summary.ambiguousGroupCount)
+        put("ambiguous_contact_count", summary.ambiguousContactCount)
+        put("needs_review_count", summary.needsReviewCount)
+        put("correction_count", summary.correctionCount)
+        if (summary.source.isNotBlank()) put("source", summary.source)
+        summary.importedAtMs?.let { put("imported_at_ms", it) }
     }
 
     private fun recordJson(record: DeviceKnowledgeRecord, details: Boolean): JsonObject = buildJsonObject {

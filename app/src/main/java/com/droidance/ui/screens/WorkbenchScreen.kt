@@ -4,6 +4,8 @@
 package com.droidance.ui.screens
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -105,7 +107,16 @@ import com.droidance.orchestration.mcp.McpToolApprovalMode
 import com.droidance.orchestration.mcp.McpTestSchema
 import com.droidance.orchestration.mcp.parseMcpTestSchema
 import com.droidance.orchestration.mcp.buildMcpTestArguments
+import com.droidance.privacy.AppPrivacyMode
+import com.droidance.privacy.AppPrivacyPolicy
+import com.droidance.remote.RemoteTaskProtocol
+import com.droidance.remote.RemoteWorkerConfig
+import com.droidance.config.ModelCostSummary
+import com.droidance.config.ModelFallbackChain
+import com.droidance.config.ModelPerformanceRow
 import com.droidance.ui.components.DroidanceDialog
+import com.droidance.ui.components.droidanceCardBorder
+import com.droidance.ui.components.droidanceFieldColors
 import com.droidance.ui.icons.DroidanceIcons
 import com.droidance.ui.screens.home.toolCapabilityName
 import com.droidance.ui.screens.home.toolCapabilityReason
@@ -118,6 +129,9 @@ import com.droidance.ui.viewmodel.WorkbenchTab
 import com.droidance.ui.viewmodel.WorkbenchUiState
 import com.droidance.ui.viewmodel.WorkbenchViewModel
 import com.droidance.ui.viewmodel.McpToolTestState
+import com.droidance.voicecontacts.VoiceContactImportMode
+import com.droidance.voicecontacts.VoiceContactImportPreview
+import com.droidance.voicecontacts.VoiceContactSummary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -135,6 +149,8 @@ fun WorkbenchScreen(
     viewModel: WorkbenchViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val taskDashboard by viewModel.taskDashboard.collectAsStateWithLifecycle()
+    val modelCost by viewModel.modelCost.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     var confirmRefresh by remember { mutableStateOf(false) }
@@ -222,9 +238,11 @@ fun WorkbenchScreen(
                 }
             } else {
                 when (state.tab) {
+                    WorkbenchTab.TASKS -> TaskWorkbenchTab(taskDashboard, onOpenConversation)
                     WorkbenchTab.CODE -> CodeWorkbenchTab(state.code, viewModel)
                     WorkbenchTab.KNOWLEDGE -> KnowledgeWorkbenchTab(state, viewModel, onOpenConversation)
                     WorkbenchTab.EVALUATION -> EvaluationWorkbenchTab(state, viewModel)
+                    WorkbenchTab.MODELS -> ModelWorkbenchTab(modelCost)
                     WorkbenchTab.APPROVALS -> ApprovalWorkbenchTab(state, viewModel, onOpenConversation)
                 }
             }
@@ -239,27 +257,532 @@ private fun WorkbenchTabs(
     onSelect: (WorkbenchTab) -> Unit
 ) {
     val labels = listOf(
+        R.string.workbench_tab_tasks,
         R.string.workbench_tab_code,
         R.string.workbench_tab_knowledge,
         R.string.workbench_tab_eval,
+        R.string.workbench_tab_models,
         R.string.workbench_tab_approvals
     )
-    SingleChoiceSegmentedButtonRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         WorkbenchTab.entries.forEachIndexed { index, tab ->
-            SegmentedButton(
+            FilterChip(
                 selected = selected == tab,
                 onClick = { onSelect(tab) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = WorkbenchTab.entries.size)
-            ) {
-                Text(
+                label = {
+                    Text(
                     androidx.compose.ui.res.stringResource(labels[index]),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                    )
+                }
+            )
+        }
+    }
+}
+
+private enum class TaskDashboardFilter {
+    ALL,
+    ACTIVE,
+    ATTENTION,
+    COMPLETED
+}
+
+@Composable
+private fun TaskWorkbenchTab(
+    dashboard: com.droidance.ui.viewmodel.TaskDashboardState,
+    onOpenConversation: (String, String?) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(TaskDashboardFilter.ALL) }
+    val filtered = remember(dashboard.tasks, query, filter) {
+        val needle = query.trim().lowercase()
+        dashboard.tasks.filter { task ->
+            val matchesFilter = when (filter) {
+                TaskDashboardFilter.ALL -> true
+                TaskDashboardFilter.ACTIVE -> task.status == com.droidance.ui.viewmodel.TaskDashboardStatus.RUNNING
+                TaskDashboardFilter.ATTENTION -> task.status in setOf(
+                    com.droidance.ui.viewmodel.TaskDashboardStatus.WAITING_USER,
+                    com.droidance.ui.viewmodel.TaskDashboardStatus.FAILED,
+                    com.droidance.ui.viewmodel.TaskDashboardStatus.INTERRUPTED
+                )
+                TaskDashboardFilter.COMPLETED -> task.status == com.droidance.ui.viewmodel.TaskDashboardStatus.DONE
+            }
+            matchesFilter && (
+                needle.isBlank() || task.title.lowercase().contains(needle) ||
+                    task.summary.lowercase().contains(needle) || task.threadId.contains(needle, true)
+                )
+        }
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (dashboard.pendingApprovalThreadId != null) {
+            item(key = "pending-approval") {
+                Surface(
+                    shape = AppShapes.Card,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(R.string.workbench_task_attention_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                dashboard.pendingApprovalReason?.take(180)
+                                    ?: androidx.compose.ui.res.stringResource(R.string.workbench_task_attention_detail),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = {
+                            onOpenConversation(
+                                requireNotNull(dashboard.pendingApprovalThreadId),
+                                dashboard.pendingApprovalTurnId
+                            )
+                        }) {
+                            Text(androidx.compose.ui.res.stringResource(R.string.workbench_task_open))
+                        }
+                    }
+                }
+            }
+        }
+        item(key = "dashboard-summary") {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DashboardMetric(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_task_metric_total),
+                    dashboard.tasks.size.toString(),
+                    Modifier.weight(1f)
+                )
+                DashboardMetric(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_task_metric_active),
+                    dashboard.activeCount.toString(),
+                    Modifier.weight(1f)
+                )
+                DashboardMetric(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_task_metric_tokens),
+                    compactCount(dashboard.totalTokens),
+                    Modifier.weight(1f)
                 )
             }
         }
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_task_search)) },
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TaskDashboardFilter.entries.forEach { value ->
+                    FilterChip(
+                        selected = filter == value,
+                        onClick = { filter = value },
+                        label = {
+                            Text(androidx.compose.ui.res.stringResource(when (value) {
+                                TaskDashboardFilter.ALL -> R.string.workbench_task_filter_all
+                                TaskDashboardFilter.ACTIVE -> R.string.workbench_task_filter_active
+                                TaskDashboardFilter.ATTENTION -> R.string.workbench_task_filter_attention
+                                TaskDashboardFilter.COMPLETED -> R.string.workbench_task_filter_done
+                            }))
+                        }
+                    )
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            item {
+                EmptyWorkbenchState(androidx.compose.ui.res.stringResource(R.string.workbench_task_empty))
+            }
+        } else {
+            items(filtered, key = { it.threadId }) { task ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clickable(
+                        enabled = task.turnId != null,
+                        onClick = { task.turnId?.let { onOpenConversation(task.threadId, it) } }
+                    ),
+                    shape = AppShapes.Card,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = droidanceCardBorder()
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                task.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TaskStatusPill(task.status)
+                        }
+                        if (task.summary.isNotBlank()) Text(
+                            task.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            listOf(
+                                "⏱ ${compactDuration(task.durationMs)}",
+                                "◈ ${compactCount(task.tokens.totalTokens)}",
+                                "▣ ${task.artifactCount}"
+                            ).joinToString("  ·  "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardMetric(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = AppShapes.Small,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun TaskStatusPill(status: com.droidance.ui.viewmodel.TaskDashboardStatus) {
+    val (label, color) = when (status) {
+        com.droidance.ui.viewmodel.TaskDashboardStatus.RUNNING ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_task_status_running) to MaterialTheme.colorScheme.primary
+        com.droidance.ui.viewmodel.TaskDashboardStatus.WAITING_USER ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_task_status_waiting) to Color(0xFFD18B24)
+        com.droidance.ui.viewmodel.TaskDashboardStatus.FAILED ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_task_status_failed) to MaterialTheme.colorScheme.error
+        com.droidance.ui.viewmodel.TaskDashboardStatus.INTERRUPTED ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_task_status_stopped) to Color(0xFFD18B24)
+        com.droidance.ui.viewmodel.TaskDashboardStatus.DONE ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_task_status_done) to com.droidance.ui.theme.StatusSuccess
+        com.droidance.ui.viewmodel.TaskDashboardStatus.IDLE ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_task_status_idle) to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(shape = androidx.compose.foundation.shape.CircleShape, color = color.copy(alpha = 0.14f), contentColor = color) {
+        Text(label, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+private fun compactCount(value: Long): String = when {
+    value >= 1_000_000 -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
+    value >= 1_000 -> String.format(Locale.US, "%.1fk", value / 1_000.0)
+    else -> value.toString()
+}
+
+private fun compactDuration(ms: Long): String = when {
+    ms <= 0L -> "—"
+    ms < 1_000L -> "${ms}ms"
+    ms < 60_000L -> String.format(Locale.US, "%.1fs", ms / 1_000.0)
+    else -> "${ms / 60_000L}m"
+}
+
+private fun formatRate(rate: Double?): String =
+    rate?.let { String.format(Locale.US, "%.1f%%", it * 100.0) } ?: "—"
+
+@Composable
+private fun ModelWorkbenchTab(summary: ModelCostSummary) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (!summary.hasData) {
+            item {
+                EmptyWorkbenchState(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_models_empty)
+                )
+            }
+        } else {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DashboardMetric(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_models_metric_calls),
+                            compactCount(summary.totalCalls),
+                            Modifier.weight(1f)
+                        )
+                        DashboardMetric(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_models_metric_tokens),
+                            compactCount(summary.totalTokens),
+                            Modifier.weight(1f)
+                        )
+                        DashboardMetric(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_models_metric_cache),
+                            formatRate(summary.cacheHitRate),
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DashboardMetric(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_models_metric_success),
+                            formatRate(summary.successRate),
+                            Modifier.weight(1f)
+                        )
+                        DashboardMetric(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_models_metric_latency),
+                            compactDuration(summary.averageLatencyMs ?: 0L),
+                            Modifier.weight(1f)
+                        )
+                        DashboardMetric(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_models_metric_turns),
+                            summary.totalTurns.toString(),
+                            Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+            if (summary.fallbackChains.isNotEmpty()) {
+                item {
+                    Text(
+                        androidx.compose.ui.res.stringResource(R.string.workbench_models_fallback_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                items(summary.fallbackChains, key = { it.providerId }) { chain ->
+                    ModelFallbackChainCard(chain)
+                }
+            }
+            if (summary.models.isNotEmpty()) {
+                item {
+                    Text(
+                        androidx.compose.ui.res.stringResource(R.string.workbench_models_rows_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                items(summary.models, key = { "${it.providerName}:${it.modelId}" }) { row ->
+                    ModelPerformanceCard(row)
+                }
+            }
+            item {
+                Text(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_models_usage_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelFallbackChainCard(chain: ModelFallbackChain) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    chain.providerName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                StatusTextPill(
+                    if (chain.downgraded) {
+                        androidx.compose.ui.res.stringResource(R.string.workbench_models_downgraded)
+                    } else {
+                        androidx.compose.ui.res.stringResource(R.string.workbench_models_normal)
+                    },
+                    if (chain.downgraded) Color(0xFFD18B24) else StatusSuccess
+                )
+            }
+            Text(
+                androidx.compose.ui.res.stringResource(
+                    R.string.workbench_models_current_model,
+                    chain.currentModel
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                androidx.compose.ui.res.stringResource(
+                    R.string.workbench_models_fallback_order,
+                    chain.models.joinToString(" -> ")
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelPerformanceCard(row: ModelPerformanceRow) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        row.modelId,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (row.providerName.isNotBlank() && row.providerName != row.modelId) {
+                        Text(
+                            row.providerName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                row.successRate?.let { rate ->
+                    StatusTextPill(formatRate(rate), if (rate >= 0.9) StatusSuccess else Color(0xFFD18B24))
+                }
+            }
+            Text(
+                androidx.compose.ui.res.stringResource(
+                    R.string.workbench_models_row_usage,
+                    compactCount(row.calls),
+                    compactCount(row.totalTokens),
+                    formatRate(row.cacheHitRate),
+                    compactDuration(row.averageLatencyMs ?: 0L)
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (row.turns > 0) {
+                Text(
+                    androidx.compose.ui.res.stringResource(
+                        R.string.workbench_models_row_outcomes,
+                        row.successes,
+                        row.failures,
+                        row.interrupted
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            row.failuresByReason.take(2).forEach { failure ->
+                Text(
+                    androidx.compose.ui.res.stringResource(
+                        R.string.workbench_models_failure_line,
+                        modelFailureReasonText(failure.code),
+                        failure.count
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusTextPill(text: String, color: Color) {
+    Surface(shape = CircleShape, color = color.copy(alpha = 0.14f), contentColor = color) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall
+        )
+    }
+}
+
+@Composable
+private fun modelFailureReasonText(code: String): String {
+    val upper = code.uppercase(Locale.US)
+    return when {
+        listOf("401", "403", "AUTH", "API_KEY", "UNAUTHORIZED", "FORBIDDEN", "CREDENTIAL")
+            .any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_auth)
+        listOf("429", "RATE", "QUOTA", "LIMIT", "BALANCE").any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_rate_limit)
+        upper.contains("TIMEOUT") || upper.contains("TIMED_OUT") ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_timeout)
+        listOf("NETWORK", "CONNECTION", "DNS", "TLS", "SOCKET", "OFFLINE")
+            .any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_network)
+        listOf("HTTP_5", "SERVER", "UNAVAILABLE", "OVERLOAD", "SERVICE")
+            .any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_server)
+        listOf("MODEL", "PROTOCOL", "TRANSPORT", "ADAPTER", "UNSUPPORTED", "404")
+            .any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_model)
+        upper.contains("EMPTY") || upper.contains("NO_RESPONSE") ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_empty)
+        upper.contains("CANCEL") ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_cancelled)
+        listOf("INTERRUPT", "PROCESS_RECOVERY", "CHANNEL_DOWN")
+            .any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_interrupted)
+        listOf("PERMISSION", "PRIVACY", "POLICY", "DENIED", "GUARD")
+            .any { upper.contains(it) } ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_blocked)
+        upper.contains("CONTEXT") || upper.contains("COMPACTION") || upper.contains("TOKEN") ->
+            androidx.compose.ui.res.stringResource(R.string.workbench_models_failure_context)
+        else -> androidx.compose.ui.res.stringResource(
+            R.string.workbench_models_failure_unknown,
+            code.lowercase(Locale.US).replace('_', ' ').take(48)
+        )
     }
 }
 
@@ -773,6 +1296,12 @@ private fun KnowledgeWorkbenchTab(
     var deleteTarget by remember { mutableStateOf<DeviceKnowledgeRecord?>(null) }
     var rejectTarget by remember { mutableStateOf<DeviceKnowledgeRecord?>(null) }
     var mergeSource by remember { mutableStateOf<DeviceKnowledgeRecord?>(null) }
+    var clearVoiceContacts by remember { mutableStateOf(false) }
+    val voiceContactPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.previewVoiceContactImport(uri)
+    }
     val counts = remember(state.knowledgeRecords) {
         state.knowledgeRecords.groupingBy { it.status }.eachCount()
     }
@@ -807,6 +1336,18 @@ private fun KnowledgeWorkbenchTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item(key = "voice-contact-lexicon") {
+            VoiceContactLexiconCard(
+                summary = state.voiceContacts,
+                busy = state.voiceContactBusy,
+                onImport = {
+                    voiceContactPicker.launch(
+                        arrayOf("application/json", "text/plain", "application/octet-stream")
+                    )
+                },
+                onClear = { clearVoiceContacts = true }
+            )
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -936,6 +1477,35 @@ private fun KnowledgeWorkbenchTab(
             }
         )
     }
+    state.voiceContactPreview?.let { preview ->
+        VoiceContactImportDialog(
+            preview = preview,
+            busy = state.voiceContactBusy,
+            existingContactCount = state.voiceContacts.contactCount,
+            onDismiss = viewModel::cancelVoiceContactImport,
+            onConfirm = viewModel::confirmVoiceContactImport
+        )
+    }
+    if (clearVoiceContacts) {
+        DroidanceDialog(
+            onDismissRequest = { clearVoiceContacts = false },
+            title = androidx.compose.ui.res.stringResource(R.string.voice_contacts_clear_title),
+            text = androidx.compose.ui.res.stringResource(
+                R.string.voice_contacts_clear_body,
+                state.voiceContacts.contactCount,
+                state.voiceContacts.correctionCount
+            ),
+            confirmLabel = androidx.compose.ui.res.stringResource(R.string.voice_contacts_clear_action),
+            onConfirm = {
+                clearVoiceContacts = false
+                viewModel.clearVoiceContacts()
+            },
+            dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+            onDismiss = { clearVoiceContacts = false },
+            destructive = true,
+            confirmEnabled = !state.voiceContactBusy
+        )
+    }
     val detail = detailId?.let { id -> state.knowledgeRecords.firstOrNull { it.id == id } }
     if (detail != null) {
         DroidanceDialog(
@@ -1009,6 +1579,13 @@ private fun KnowledgeWorkbenchTab(
                     "${androidx.compose.ui.res.stringResource(R.string.workbench_knowledge_package)}: $it",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace
+                )
+            }
+            detail.appVersion?.let {
+                Text(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_knowledge_app_version, it),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (detail.steps.isNotEmpty()) {
@@ -1379,6 +1956,248 @@ private fun KnowledgeStatusPill(status: DeviceKnowledgeStatus) {
         DeviceKnowledgeStatus.ARCHIVED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Pill(androidx.compose.ui.res.stringResource(label), color)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoiceContactLexiconCard(
+    summary: VoiceContactSummary,
+    busy: Boolean,
+    onImport: () -> Unit,
+    onClear: () -> Unit
+) {
+    Surface(
+        shape = AppShapes.Small,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    DroidanceIcons.Person,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        androidx.compose.ui.res.stringResource(R.string.voice_contacts_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (summary.isEmpty) {
+                        Text(
+                            androidx.compose.ui.res.stringResource(R.string.voice_contacts_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (summary.source.isNotBlank()) {
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.voice_contacts_source,
+                                summary.source
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (!summary.isEmpty) {
+                    IconButton(onClick = onClear, enabled = !busy) {
+                        Icon(
+                            DroidanceIcons.Trash,
+                            contentDescription = androidx.compose.ui.res.stringResource(
+                                R.string.voice_contacts_clear_content_description
+                            ),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            if (!summary.isEmpty) {
+                VoiceContactStatsRow(
+                    contactCount = summary.contactCount,
+                    aliasCount = summary.aliasCount,
+                    ambiguousGroupCount = summary.ambiguousGroupCount,
+                    needsReviewCount = summary.needsReviewCount,
+                    correctionCount = summary.correctionCount
+                )
+            }
+            OutlinedButton(
+                onClick = onImport,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        DroidanceIcons.FileText,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    androidx.compose.ui.res.stringResource(
+                        if (summary.isEmpty) R.string.voice_contacts_import
+                        else R.string.voice_contacts_update
+                    )
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoiceContactStatsRow(
+    contactCount: Int,
+    aliasCount: Int,
+    ambiguousGroupCount: Int,
+    needsReviewCount: Int,
+    correctionCount: Int
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Pill(
+            androidx.compose.ui.res.stringResource(R.string.voice_contacts_count, contactCount),
+            MaterialTheme.colorScheme.primary
+        )
+        if (aliasCount > 0) {
+            Pill(
+                androidx.compose.ui.res.stringResource(R.string.voice_contacts_alias_count, aliasCount),
+                MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (ambiguousGroupCount > 0) {
+            Pill(
+                androidx.compose.ui.res.stringResource(
+                    R.string.voice_contacts_ambiguous_groups,
+                    ambiguousGroupCount
+                ),
+                Color(0xFFD18B24)
+            )
+        }
+        if (needsReviewCount > 0) {
+            Pill(
+                androidx.compose.ui.res.stringResource(
+                    R.string.voice_contacts_needs_review,
+                    needsReviewCount
+                ),
+                MaterialTheme.colorScheme.error
+            )
+        }
+        if (correctionCount > 0) {
+            Pill(
+                androidx.compose.ui.res.stringResource(
+                    R.string.voice_contacts_corrections,
+                    correctionCount
+                ),
+                StatusSuccess
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoiceContactImportDialog(
+    preview: VoiceContactImportPreview,
+    busy: Boolean,
+    existingContactCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (VoiceContactImportMode) -> Unit
+) {
+    var mode by remember(preview) {
+        mutableStateOf(
+            if (existingContactCount == 0) VoiceContactImportMode.REPLACE
+            else VoiceContactImportMode.MERGE
+        )
+    }
+    DroidanceDialog(
+        onDismissRequest = onDismiss,
+        title = androidx.compose.ui.res.stringResource(R.string.voice_contacts_import_title),
+        confirmLabel = androidx.compose.ui.res.stringResource(
+            if (busy) R.string.voice_contacts_importing else R.string.voice_contacts_import_confirm
+        ),
+        onConfirm = { onConfirm(mode) },
+        dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+        onDismiss = onDismiss,
+        confirmEnabled = !busy,
+        dismissEnabled = !busy
+    ) {
+        if (preview.source.isNotBlank()) {
+            Text(
+                androidx.compose.ui.res.stringResource(
+                    R.string.voice_contacts_source,
+                    preview.source
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        VoiceContactStatsRow(
+            contactCount = preview.contactCount,
+            aliasCount = preview.aliasCount,
+            ambiguousGroupCount = preview.ambiguousGroupCount,
+            needsReviewCount = preview.needsReviewCount,
+            correctionCount = 0
+        )
+        Text(
+            androidx.compose.ui.res.stringResource(R.string.voice_contacts_import_mode),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            val modes = VoiceContactImportMode.entries
+            modes.forEachIndexed { index, option ->
+                SegmentedButton(
+                    selected = mode == option,
+                    onClick = { mode = option },
+                    shape = SegmentedButtonDefaults.itemShape(index, modes.size),
+                    enabled = !busy,
+                    label = {
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                when (option) {
+                                    VoiceContactImportMode.MERGE -> R.string.voice_contacts_mode_merge
+                                    VoiceContactImportMode.REPLACE -> R.string.voice_contacts_mode_replace
+                                }
+                            )
+                        )
+                    }
+                )
+            }
+        }
+        Text(
+            androidx.compose.ui.res.stringResource(
+                when (mode) {
+                    VoiceContactImportMode.MERGE -> R.string.voice_contacts_mode_merge_detail
+                    VoiceContactImportMode.REPLACE -> R.string.voice_contacts_mode_replace_detail
+                }
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 @Composable
@@ -1935,20 +2754,30 @@ private fun ApprovalWorkbenchTab(
             SegmentedButton(
                 selected = section == 0,
                 onClick = { section = 0 },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
             ) {
                 Text(androidx.compose.ui.res.stringResource(R.string.workbench_approvals_section_approvals))
             }
             SegmentedButton(
                 selected = section == 1,
                 onClick = { section = 1 },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+            ) {
+                Text(androidx.compose.ui.res.stringResource(R.string.workbench_approvals_section_privacy))
+            }
+            SegmentedButton(
+                selected = section == 2,
+                onClick = { section = 2 },
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
             ) {
                 Text(androidx.compose.ui.res.stringResource(R.string.workbench_approvals_section_orchestration))
             }
         }
-        if (section == 0) ApprovalPolicyContent(state, viewModel)
-        else OrchestrationWorkbenchContent(state, viewModel, onOpenConversation)
+        when (section) {
+            0 -> ApprovalPolicyContent(state, viewModel)
+            1 -> PrivacyWorkbenchContent(state, viewModel)
+            else -> OrchestrationWorkbenchContent(state, viewModel, onOpenConversation)
+        }
     }
 }
 
@@ -2006,6 +2835,255 @@ private fun ApprovalPolicyContent(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun PrivacyWorkbenchContent(
+    state: WorkbenchUiState,
+    viewModel: WorkbenchViewModel
+) {
+    var editorOpen by remember { mutableStateOf(false) }
+    var editingPolicy by remember { mutableStateOf<AppPrivacyPolicy?>(null) }
+    var deletePolicy by remember { mutableStateOf<AppPrivacyPolicy?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_privacy_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    editingPolicy = null
+                    editorOpen = true
+                }) {
+                    Icon(DroidanceIcons.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(androidx.compose.ui.res.stringResource(R.string.workbench_privacy_add))
+                }
+            }
+        }
+        item {
+            Text(
+                androidx.compose.ui.res.stringResource(R.string.workbench_privacy_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (state.privacyPolicies.isEmpty()) {
+            item {
+                EmptyWorkbenchState(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_privacy_empty)
+                )
+            }
+        } else {
+            items(state.privacyPolicies, key = { it.packageName }) { policy ->
+                PrivacyPolicyCard(
+                    policy = policy,
+                    onEdit = {
+                        editingPolicy = policy
+                        editorOpen = true
+                    },
+                    onDelete = { deletePolicy = policy }
+                )
+            }
+        }
+        item {
+            Text(
+                androidx.compose.ui.res.stringResource(R.string.workbench_privacy_clear_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+
+    if (editorOpen) {
+        PrivacyPolicyEditorDialog(
+            initial = editingPolicy,
+            onDismiss = { editorOpen = false },
+            onSave = { policy ->
+                editorOpen = false
+                viewModel.upsertPrivacyPolicy(policy)
+            }
+        )
+    }
+    deletePolicy?.let { policy ->
+        DroidanceDialog(
+            onDismissRequest = { deletePolicy = null },
+            title = androidx.compose.ui.res.stringResource(R.string.workbench_privacy_delete_title),
+            text = androidx.compose.ui.res.stringResource(
+                R.string.workbench_privacy_delete_body,
+                policy.appLabel.ifBlank { policy.packageName }
+            ),
+            confirmLabel = androidx.compose.ui.res.stringResource(R.string.common_delete),
+            destructive = true,
+            onConfirm = {
+                deletePolicy = null
+                viewModel.deletePrivacyPolicy(policy.packageName)
+            },
+            dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+            onDismiss = { deletePolicy = null }
+        )
+    }
+}
+
+@Composable
+private fun PrivacyPolicyCard(
+    policy: AppPrivacyPolicy,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val (modeLabel, modeColor) = privacyModePresentation(policy.mode)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        policy.appLabel.ifBlank { policy.packageName },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (policy.appLabel.isNotBlank()) {
+                        Text(
+                            policy.packageName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                StatusTextPill(modeLabel, modeColor)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onEdit) {
+                    Text(androidx.compose.ui.res.stringResource(R.string.common_edit))
+                }
+                TextButton(onClick = onDelete) {
+                    Text(
+                        androidx.compose.ui.res.stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun privacyModePresentation(mode: AppPrivacyMode): Pair<String, Color> = when (mode) {
+    AppPrivacyMode.ALLOW ->
+        androidx.compose.ui.res.stringResource(R.string.workbench_privacy_mode_allow) to StatusSuccess
+    AppPrivacyMode.NO_SCREEN ->
+        androidx.compose.ui.res.stringResource(R.string.workbench_privacy_mode_no_screen) to Color(0xFFD18B24)
+    AppPrivacyMode.BLOCK ->
+        androidx.compose.ui.res.stringResource(R.string.workbench_privacy_mode_block) to MaterialTheme.colorScheme.error
+}
+
+@Composable
+private fun PrivacyPolicyEditorDialog(
+    initial: AppPrivacyPolicy?,
+    onDismiss: () -> Unit,
+    onSave: (AppPrivacyPolicy) -> Unit
+) {
+    var packageName by remember(initial) { mutableStateOf(initial?.packageName.orEmpty()) }
+    var appLabel by remember(initial) { mutableStateOf(initial?.appLabel.orEmpty()) }
+    var mode by remember(initial) { mutableStateOf(initial?.mode ?: AppPrivacyMode.NO_SCREEN) }
+    val valid = packageName.trim().matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
+    DroidanceDialog(
+        onDismissRequest = onDismiss,
+        title = androidx.compose.ui.res.stringResource(
+            if (initial == null) R.string.workbench_privacy_add_title else R.string.workbench_privacy_edit_title
+        ),
+        text = androidx.compose.ui.res.stringResource(R.string.workbench_privacy_dialog_note),
+        confirmLabel = androidx.compose.ui.res.stringResource(R.string.common_save),
+        onConfirm = {
+            onSave(
+                AppPrivacyPolicy(
+                    packageName = packageName.trim(),
+                    appLabel = appLabel.trim(),
+                    mode = mode
+                )
+            )
+        },
+        confirmEnabled = valid,
+        dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+        onDismiss = onDismiss
+    ) {
+        OutlinedTextField(
+            value = packageName,
+            onValueChange = { packageName = it.take(200) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_privacy_package)) },
+            placeholder = { Text("com.example.app") },
+            isError = packageName.isNotBlank() && !valid,
+            supportingText = if (packageName.isNotBlank() && !valid) {
+                { Text(androidx.compose.ui.res.stringResource(R.string.workbench_privacy_invalid_package)) }
+            } else null,
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        OutlinedTextField(
+            value = appLabel,
+            onValueChange = { appLabel = it.take(120) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_privacy_label)) },
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        AppPrivacyMode.entries.forEach { option ->
+            val (label, _) = privacyModePresentation(option)
+            val description = when (option) {
+                AppPrivacyMode.ALLOW ->
+                    androidx.compose.ui.res.stringResource(R.string.workbench_privacy_mode_allow_desc)
+                AppPrivacyMode.NO_SCREEN ->
+                    androidx.compose.ui.res.stringResource(R.string.workbench_privacy_mode_no_screen_desc)
+                AppPrivacyMode.BLOCK ->
+                    androidx.compose.ui.res.stringResource(R.string.workbench_privacy_mode_block_desc)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { mode = option }.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RadioButton(selected = mode == option, onClick = { mode = option })
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun OrchestrationWorkbenchContent(
     state: WorkbenchUiState,
     viewModel: WorkbenchViewModel,
@@ -2015,6 +3093,9 @@ private fun OrchestrationWorkbenchContent(
     var editingServer by remember { mutableStateOf<McpServerRecord?>(null) }
     var deleteServer by remember { mutableStateOf<McpServerRecord?>(null) }
     var testServerId by remember { mutableStateOf<String?>(null) }
+    var workerEditorOpen by remember { mutableStateOf(false) }
+    var editingWorker by remember { mutableStateOf<RemoteWorkerConfig?>(null) }
+    var deleteWorker by remember { mutableStateOf<RemoteWorkerConfig?>(null) }
     val registry = state.mcpRegistry
 
     LazyColumn(
@@ -2078,6 +3159,53 @@ private fun OrchestrationWorkbenchContent(
                     testState = state.mcpTest,
                     onSetPolicy = viewModel::setMcpToolApprovalMode,
                     onRun = viewModel::runMcpToolTest
+                )
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_remote_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    editingWorker = null
+                    workerEditorOpen = true
+                }) {
+                    Icon(DroidanceIcons.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(androidx.compose.ui.res.stringResource(R.string.workbench_remote_add))
+                }
+            }
+        }
+        item {
+            Text(
+                androidx.compose.ui.res.stringResource(R.string.workbench_remote_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (state.remoteWorkers.isEmpty()) {
+            item {
+                EmptyWorkbenchState(
+                    androidx.compose.ui.res.stringResource(R.string.workbench_remote_empty)
+                )
+            }
+        } else {
+            items(state.remoteWorkers, key = { it.id }) { worker ->
+                RemoteWorkerCard(
+                    worker = worker,
+                    onEdit = {
+                        editingWorker = worker
+                        workerEditorOpen = true
+                    },
+                    onToggle = { enabled -> viewModel.setRemoteWorkerEnabled(worker.id, enabled) },
+                    onDelete = { deleteWorker = worker }
                 )
             }
         }
@@ -2158,6 +3286,179 @@ private fun OrchestrationWorkbenchContent(
             dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
             onDismiss = { deleteServer = null }
         )
+    }
+    if (workerEditorOpen) {
+        RemoteWorkerEditorDialog(
+            initial = editingWorker,
+            onDismiss = { workerEditorOpen = false },
+            onSave = { worker ->
+                workerEditorOpen = false
+                viewModel.saveRemoteWorker(worker)
+            }
+        )
+    }
+    deleteWorker?.let { worker ->
+        DroidanceDialog(
+            onDismissRequest = { deleteWorker = null },
+            title = androidx.compose.ui.res.stringResource(R.string.workbench_remote_delete_title),
+            text = androidx.compose.ui.res.stringResource(R.string.workbench_remote_delete_body, worker.name),
+            confirmLabel = androidx.compose.ui.res.stringResource(R.string.common_delete),
+            destructive = true,
+            onConfirm = {
+                deleteWorker = null
+                viewModel.deleteRemoteWorker(worker.id)
+            },
+            dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+            onDismiss = { deleteWorker = null }
+        )
+    }
+}
+
+@Composable
+private fun RemoteWorkerCard(
+    worker: RemoteWorkerConfig,
+    onEdit: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        worker.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        RemoteTaskProtocol.redactEndpoint(worker.endpoint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Switch(checked = worker.enabled, onCheckedChange = onToggle)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusTextPill(
+                    androidx.compose.ui.res.stringResource(
+                        if (worker.enabled) R.string.workbench_remote_enabled else R.string.workbench_remote_disabled
+                    ),
+                    if (worker.enabled) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onEdit) {
+                    Text(androidx.compose.ui.res.stringResource(R.string.common_edit))
+                }
+                TextButton(onClick = onDelete) {
+                    Text(
+                        androidx.compose.ui.res.stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteWorkerEditorDialog(
+    initial: RemoteWorkerConfig?,
+    onDismiss: () -> Unit,
+    onSave: (RemoteWorkerConfig) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+    var endpoint by remember(initial) { mutableStateOf(initial?.endpoint.orEmpty()) }
+    var token by remember(initial) { mutableStateOf(initial?.token.orEmpty()) }
+    var enabled by remember(initial) { mutableStateOf(initial?.enabled ?: true) }
+    val trimmedEndpoint = endpoint.trim()
+    val endpointValid = (trimmedEndpoint.startsWith("https://") && trimmedEndpoint.length > "https://".length) ||
+        (trimmedEndpoint.startsWith("http://") && trimmedEndpoint.length > "http://".length)
+    val valid = name.trim().isNotEmpty() && endpointValid
+    DroidanceDialog(
+        onDismissRequest = onDismiss,
+        title = androidx.compose.ui.res.stringResource(
+            if (initial == null) R.string.workbench_remote_add_title else R.string.workbench_remote_edit_title
+        ),
+        text = androidx.compose.ui.res.stringResource(R.string.workbench_remote_dialog_note),
+        confirmLabel = androidx.compose.ui.res.stringResource(R.string.common_save),
+        onConfirm = {
+            onSave(
+                RemoteWorkerConfig(
+                    id = initial?.id.orEmpty(),
+                    name = name.trim(),
+                    endpoint = trimmedEndpoint.trimEnd('/'),
+                    token = token.trim(),
+                    enabled = enabled,
+                    createdAtMs = initial?.createdAtMs ?: 0L,
+                    updatedAtMs = initial?.updatedAtMs ?: 0L
+                )
+            )
+        },
+        confirmEnabled = valid,
+        dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+        onDismiss = onDismiss
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(80) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_remote_name)) },
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        OutlinedTextField(
+            value = endpoint,
+            onValueChange = { endpoint = it.take(300) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_remote_endpoint)) },
+            placeholder = { Text("https://your-server.example.com") },
+            isError = endpoint.isNotBlank() && !endpointValid,
+            supportingText = if (endpoint.isNotBlank() && !endpointValid) {
+                { Text(androidx.compose.ui.res.stringResource(R.string.workbench_remote_invalid)) }
+            } else null,
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        OutlinedTextField(
+            value = token,
+            onValueChange = { token = it.take(500) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_remote_token)) },
+            placeholder = { Text(androidx.compose.ui.res.stringResource(R.string.workbench_remote_token_hint)) },
+            visualTransformation = PasswordVisualTransformation(),
+            shape = AppShapes.Control,
+            colors = droidanceFieldColors()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                androidx.compose.ui.res.stringResource(R.string.workbench_remote_enable),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(checked = enabled, onCheckedChange = { enabled = it })
+        }
     }
 }
 
@@ -3231,6 +4532,14 @@ private fun workbenchNoticeText(context: Context, notice: WorkbenchNotice): Stri
         WorkbenchNoticeKind.REVISION_RESTORED -> localized.getString(R.string.workbench_restored)
         WorkbenchNoticeKind.FILE_DELETED -> localized.getString(R.string.workbench_file_deleted)
         WorkbenchNoticeKind.KNOWLEDGE_SAVED -> localized.getString(R.string.workbench_knowledge_saved)
+        WorkbenchNoticeKind.VOICE_CONTACTS_IMPORTED ->
+            localized.getString(R.string.voice_contacts_imported)
+        WorkbenchNoticeKind.VOICE_CONTACTS_CLEARED ->
+            localized.getString(R.string.voice_contacts_cleared)
+        WorkbenchNoticeKind.VOICE_CONTACTS_ERROR -> localized.getString(
+            R.string.voice_contacts_import_failed,
+            localized.getString(voiceContactErrorResource(notice.detail))
+        )
         WorkbenchNoticeKind.MCP_SAVED -> localized.getString(R.string.workbench_notice_mcp_saved)
         WorkbenchNoticeKind.MCP_DISCOVERED -> localized.getString(R.string.workbench_notice_mcp_discovered)
         WorkbenchNoticeKind.SUBAGENT_RETRIED -> localized.getString(R.string.workbench_notice_subagent_retried)
@@ -3238,6 +4547,10 @@ private fun workbenchNoticeText(context: Context, notice: WorkbenchNotice): Stri
         WorkbenchNoticeKind.EVALUATION_SAVED -> localized.getString(R.string.workbench_evaluation_saved)
         WorkbenchNoticeKind.EVALUATION_REMOVED -> localized.getString(R.string.workbench_evaluation_removed)
         WorkbenchNoticeKind.BASELINE_ACCEPTED -> localized.getString(R.string.workbench_baseline_accepted)
+        WorkbenchNoticeKind.PRIVACY_POLICY_SAVED -> localized.getString(R.string.workbench_notice_privacy_saved)
+        WorkbenchNoticeKind.PRIVACY_POLICY_REMOVED -> localized.getString(R.string.workbench_notice_privacy_removed)
+        WorkbenchNoticeKind.REMOTE_WORKER_SAVED -> localized.getString(R.string.workbench_notice_remote_saved)
+        WorkbenchNoticeKind.REMOTE_WORKER_REMOVED -> localized.getString(R.string.workbench_notice_remote_removed)
         WorkbenchNoticeKind.CONFLICT -> localized.getString(
             R.string.workbench_conflict,
             notice.detail.orEmpty()
@@ -3247,4 +4560,18 @@ private fun workbenchNoticeText(context: Context, notice: WorkbenchNotice): Stri
             notice.detail ?: localized.getString(R.string.workbench_operation_failed_generic)
         )
     }
+}
+
+@androidx.annotation.StringRes
+private fun voiceContactErrorResource(code: String?): Int = when (code?.lowercase()) {
+    "empty", "empty_contacts" -> R.string.voice_contacts_error_empty
+    "too_large" -> R.string.voice_contacts_error_too_large
+    "invalid_json" -> R.string.voice_contacts_error_invalid_json
+    "unsupported_schema" -> R.string.voice_contacts_error_unsupported_schema
+    "missing_contacts" -> R.string.voice_contacts_error_missing_contacts
+    "too_many_contacts" -> R.string.voice_contacts_error_too_many_contacts
+    "invalid_contact" -> R.string.voice_contacts_error_invalid_contact
+    "duplicate_id" -> R.string.voice_contacts_error_duplicate_id
+    "read_failed" -> R.string.voice_contacts_error_read_failed
+    else -> R.string.voice_contacts_error_unknown
 }

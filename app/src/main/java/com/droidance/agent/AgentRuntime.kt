@@ -123,7 +123,8 @@ class AgentRuntime @Inject constructor(
     private val foregroundHost: ForegroundExecutionHost,
     private val processClient: com.droidance.runtime.RuntimeProcessClient,
     private val evaluationRepository: LocalEvaluationRepository,
-    private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository
+    private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository,
+    private val voiceContactRepository: com.droidance.voicecontacts.LocalVoiceContactRepository
 ) : ToolInteractionPort, ConversationTaskRuntime {
     override val remoteQueue: Boolean get() = !processClient.isOwner
     override val remoteTasks get() = processClient.queuedTasks.takeUnless { processClient.isOwner }
@@ -873,6 +874,11 @@ class AgentRuntime @Inject constructor(
 
     suspend fun clearLogData() = withContext(Dispatchers.IO) { processClient.command("clearLogs"); Unit }
 
+    suspend fun clearAssistantData() = withContext(Dispatchers.IO) {
+        processClient.command("clearAssistantData")
+        Unit
+    }
+
     /** Storage maintenance shares the execution lane with every foreground and idle Turn. */
     suspend fun <T> withStorageMaintenance(block: suspend () -> T): T = idleWorkScheduler.runForeground {
         check(processClient.isOwner) { "Storage maintenance belongs to the resident owner" }
@@ -927,9 +933,22 @@ class AgentRuntime @Inject constructor(
     /** The task host restores facts under the same lock that protects execution. */
     private val interruptedContinuation by lazy { com.droidance.core.agent.InterruptedTurnContinuation(eventStore) }
 
-    internal suspend fun prepareInterruptedContinuation(conversationId: String, turnId: String): TurnRequest? {
+    internal suspend fun prepareInterruptedContinuation(conversationId: String, turnId: String): TurnRequest? =
+        prepareTaskRecovery(conversationId, turnId, TaskRecoveryMode.CONTINUE, requireProcessRecovery = true)
+
+    internal suspend fun prepareTaskRecovery(
+        conversationId: String,
+        turnId: String,
+        mode: TaskRecoveryMode,
+        requireProcessRecovery: Boolean = false
+    ): TurnRequest? {
         processRecoveryCoordinator.awaitReady(conversationId)
-        val prepared = interruptedContinuation.prepare(conversationId, turnId) ?: return null
+        val prepared = interruptedContinuation.prepareRecovery(
+            threadId = conversationId,
+            interruptedTurnId = turnId,
+            mode = mode,
+            requireProcessRecovery = requireProcessRecovery
+        ) ?: return null
         return prepared.request.copy(executionSpace = prepared.originalSpace ?: ExecutionSpace.VIRTUAL_SPACE)
     }
 
@@ -1378,12 +1397,25 @@ class AgentRuntime @Inject constructor(
                             "Device knowledge retrieval failed: ${error.javaClass.simpleName}"
                         )
                     }.getOrDefault("")
+                    val voiceContactContext = if (
+                        request.source == MessageSource.DIRECT &&
+                        voiceContactRepository.state.value.contacts.isNotEmpty()
+                    ) {
+                        runCatching {
+                            voiceContactRepository.resolveForPrompt(request.rawText)
+                        }.onFailure { error ->
+                            debugLogManager.appendEvent(
+                                "Voice contact lookup failed: ${error.javaClass.simpleName}"
+                            )
+                        }.getOrDefault("")
+                    } else ""
                     operatorTurnContext(
                         executionStrategy = frozenExecutionStrategy,
                         availableCapabilities = taskSession.durableTurn.stablePrefix.tools.map { it.name }.toSet(),
                         query = request.rawText,
                         selectedSkillContext = selectedContext,
                         deviceKnowledgeContext = deviceKnowledgeContext,
+                        voiceContactContext = voiceContactContext,
                         live = onStreamContent is LiveVoiceStream && request.executionSpace == ExecutionSpace.MAIN_SCREEN
                     )
                 } catch (error: Exception) {
@@ -1973,6 +2005,7 @@ host = object : com.droidance.core.agent.TurnHost {
         query: String,
         selectedSkillContext: String,
         deviceKnowledgeContext: String = "",
+        voiceContactContext: String = "",
         live: Boolean = false
     ): OperatorTurnContext {
         val memoryPolicy = ruleConfigManager.harnessPolicy().memoryContext
@@ -1991,6 +2024,7 @@ host = object : com.droidance.core.agent.TurnHost {
             selectedSkillContext,
             knowledge.skillEngine.catalogContext(availableCapabilities, catalogLimit, query, compact = live),
             deviceKnowledgeContext,
+            voiceContactContext,
             envGuide +
                 "\nconfigured_mode=${executionStrategy.selection.effectiveMode}; configured_space=${executionStrategy.spaceSelection.effectiveSpace}",
             timeLine

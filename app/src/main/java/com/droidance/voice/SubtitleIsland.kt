@@ -42,6 +42,7 @@ internal class SubtitleIsland(context: Context, val live: Boolean) : LinearLayou
     private val stage = TextView(context)
     private val planList = LinearLayout(context)
     private val planScroll = ScrollView(context)
+    private val floatingDetails = TextView(context)
     private var plan = emptyList<NotesTool.PlanStep>()
     private var planExpanded = false
     val caption = TextView(context)
@@ -185,6 +186,49 @@ internal class SubtitleIsland(context: Context, val live: Boolean) : LinearLayou
             addView(transcript, LayoutParams(-1, -2))
         }
         addView(caption, LayoutParams(-1, -2))
+
+        floatingDetails.textSize = 12f
+        floatingDetails.setTextColor(RuntimeIslandStyle.TEXT_SECONDARY)
+        floatingDetails.setLineSpacing(dpF(2f), 1f)
+        floatingDetails.setPadding(dp(14), dp(2), dp(14), dp(12))
+        floatingDetails.maxLines = 8
+        floatingDetails.ellipsize = TextUtils.TruncateAt.END
+        floatingDetails.visibility = GONE
+        addView(floatingDetails, LayoutParams(-1, -2))
+    }
+
+    fun showFloatingDetails(
+        expanded: Boolean,
+        plan: List<NotesTool.PlanStep>,
+        action: String,
+        reply: String
+    ) {
+        if (live) return
+        val lines = buildList {
+            plan.takeLast(4).forEach { step ->
+                val glyph = when (step.status) {
+                    "done" -> "✓"
+                    "in_progress" -> "●"
+                    "failed" -> "!"
+                    else -> "○"
+                }
+                val title = step.step.replace(Regex("\\s+"), " ").trim().take(90)
+                if (title.isNotBlank()) add("$glyph  $title")
+            }
+            val cleanAction = action.replace(Regex("\\s+"), " ").trim().take(120)
+            val cleanReply = reply.replace(Regex("\\s+"), " ").trim().take(320)
+            when {
+                plan.isEmpty() && cleanAction.isNotBlank() -> add(cleanAction)
+                cleanReply.isNotBlank() && cleanReply != cleanAction -> add(cleanReply)
+            }
+        }
+        val text = lines.joinToString("\n")
+        val visibility = if (expanded && text.isNotBlank()) VISIBLE else GONE
+        val contentChanged = floatingDetails.text?.toString() != text
+        val visibilityChanged = floatingDetails.visibility != visibility
+        if (contentChanged) floatingDetails.text = text
+        if (visibilityChanged) floatingDetails.visibility = visibility
+        if (contentChanged || visibilityChanged) changed()
     }
 
     fun showCaption(text: String) {
@@ -342,7 +386,9 @@ internal class SubtitleIsland(context: Context, val live: Boolean) : LinearLayou
         state: Int,
         manualControl: Boolean = false,
         liveTaskTitle: String = "",
-        showSound: Boolean = true
+        showSound: Boolean = true,
+        floatingMode: Boolean = false,
+        taskActive: Boolean = true
     ) {
         currentPaused = paused
         currentListening = listening
@@ -357,6 +403,7 @@ internal class SubtitleIsland(context: Context, val live: Boolean) : LinearLayou
         mascotStage.setMode(
             when {
                 paused -> MascotRingMode.PAUSED
+                floatingMode && !taskActive -> MascotRingMode.MUTED
                 live && !listening -> MascotRingMode.MUTED
                 else -> MascotRingMode.ACTIVE
             }
@@ -386,11 +433,26 @@ internal class SubtitleIsland(context: Context, val live: Boolean) : LinearLayou
                 if (reading) R.string.voice_read_off else R.string.voice_read_on
             )
         } else {
-            mic.visibility = GONE
-            sound.visibility = GONE
-            resume.visibility = VISIBLE
+            if (floatingMode) {
+                if (taskActive) {
+                    mic.visibility = GONE
+                    sound.visibility = GONE
+                    resume.visibility = VISIBLE
+                } else {
+                    mic.visibility = VISIBLE
+                    icon(mic, false, R.drawable.ic_live_mic, R.string.floating_voice_command)
+                    sound.visibility = VISIBLE
+                    icon(sound, false, R.drawable.ic_floating_open, R.string.floating_open_app)
+                    resume.visibility = VISIBLE
+                    icon(resume, false, R.drawable.ic_overlay_keyboard, R.string.floating_type_command)
+                }
+            } else {
+                mic.visibility = GONE
+                sound.visibility = GONE
+                resume.visibility = VISIBLE
+            }
         }
-        if (resume.visibility == VISIBLE) {
+        if (resume.visibility == VISIBLE && !(!live && floatingMode && !taskActive)) {
             icon(
                 resume,
                 false,
@@ -398,6 +460,13 @@ internal class SubtitleIsland(context: Context, val live: Boolean) : LinearLayou
                 if (paused) R.string.voice_continue else R.string.takeover_start_control,
                 highlightWhite = paused
             )
+        }
+        if (!live && floatingMode && !taskActive) {
+            end.setImageResource(R.drawable.ic_floating_close)
+            end.contentDescription = context.getString(R.string.floating_close)
+        } else {
+            end.setImageDrawable(RuntimeIslandStyle.stopIcon(density))
+            end.contentDescription = context.getString(if (live) R.string.live_stop else R.string.voice_stop)
         }
     }
 

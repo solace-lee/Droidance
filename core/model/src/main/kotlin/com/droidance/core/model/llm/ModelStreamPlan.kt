@@ -24,6 +24,7 @@ data class ModelStreamPlan(
     val contextWindowTokens: Int = 128_000,
     val reasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT,
     val reasoningPreference: ReasoningEffort? = null,
+    val requiresValidatedInternet: Boolean = true,
     internal val providerConfig: ProviderConfig? = null
 ) {
     companion object {
@@ -65,6 +66,7 @@ data class ModelStreamPlan(
                 contextWindowTokens = config.contextWindowTokens,
                 reasoningEffort = config.reasoningPreference ?: ReasoningEffort.DEFAULT,
                 reasoningPreference = config.reasoningPreference,
+                requiresValidatedInternet = ProviderEndpoint.requiresValidatedInternet(config.baseUrl),
                 providerConfig = config
             )
         }

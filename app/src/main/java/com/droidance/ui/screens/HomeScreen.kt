@@ -381,13 +381,62 @@ internal fun HomeScreen(
                                 )
                             }
                         )
-                        val interruptedTurn = message.turnId?.takeIf {
+                        val recoveryTurn = message.turnId?.takeIf {
                             !isProcessing && !message.isUser && message.isCurrentSegment &&
-                                latestUserMessage?.turnId == it && turnPresentation?.isProcessRecoveryInterrupted == true
+                                latestUserMessage?.turnId == it &&
+                                turnPresentation?.isTerminal == true &&
+                                turnPresentation.terminalStatus in setOf(
+                                    "interrupted", "cancelled", "need_more_info", "error", "failed"
+                                )
                         }
-                        if (interruptedTurn != null) {
-                            TextButton(onClick = { viewModel.continueInterruptedTask(interruptedTurn) }) {
-                                Text(stringResource(R.string.execution_continue_interrupted))
+                        if (recoveryTurn != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.recoverTask(
+                                            recoveryTurn,
+                                            com.droidance.core.agent.TaskRecoveryMode.CONTINUE
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.execution_recovery_continue),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        viewModel.recoverTask(
+                                            recoveryTurn,
+                                            com.droidance.core.agent.TaskRecoveryMode.RETRY_FAILED
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.execution_recovery_retry_failed),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        viewModel.recoverTask(
+                                            recoveryTurn,
+                                            com.droidance.core.agent.TaskRecoveryMode.SKIP_FAILED
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.execution_recovery_skip_failed),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
                             }
                         }
                         message.modelFailureNotice?.let { notice ->

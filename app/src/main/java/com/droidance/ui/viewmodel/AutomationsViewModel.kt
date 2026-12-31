@@ -11,6 +11,9 @@ import com.droidance.automation.AutomationDefinition
 import com.droidance.automation.AutomationManager
 import com.droidance.automation.AutomationSchedule
 import com.droidance.automation.AutomationStore
+import com.droidance.automation.ProactiveRule
+import com.droidance.automation.ProactiveRuleManager
+import com.droidance.automation.ProactiveTriggerType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.ZonedDateTime
 import javax.inject.Inject
@@ -19,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class AutomationDraftError {
     INCOMPLETE_REQUEST,
@@ -32,10 +37,12 @@ enum class AutomationDraftError {
 class AutomationsViewModel @Inject constructor(
     private val store: AutomationStore,
     private val manager: AutomationManager,
-    private val draftInterpreter: AutomationDraftInterpreter
+    private val draftInterpreter: AutomationDraftInterpreter,
+    private val proactiveManager: ProactiveRuleManager
 ) : ViewModel() {
     val definitions: StateFlow<List<AutomationDefinition>> = store.definitions
     val occurrences = store.occurrences
+    val proactiveRules: StateFlow<List<ProactiveRule>> = proactiveManager.rules
 
     private val _draft = MutableStateFlow<AutomationDraft?>(null)
     val draft: StateFlow<AutomationDraft?> = _draft.asStateFlow()
@@ -160,6 +167,55 @@ class AutomationsViewModel @Inject constructor(
     fun runNow(id: String) = changePlan { checkNotNull(manager.runNow(id)) }
     fun delete(id: String) = changePlan { manager.delete(id) }
     fun retryDelivery(occurrenceId: String) = changePlan { manager.retryDelivery(occurrenceId) }
+
+    fun createProactiveRule(
+        title: String,
+        instruction: String,
+        triggerType: ProactiveTriggerType,
+        packageFilter: String,
+        keyword: String,
+        excludeKeyword: String,
+        autoRun: Boolean
+    ) = proactiveChange {
+        val now = System.currentTimeMillis()
+        proactiveManager.upsert(
+            ProactiveRule(
+                title = title.trim(),
+                instruction = instruction.trim(),
+                triggerType = triggerType,
+                packageFilter = packageFilter.trim(),
+                keyword = keyword.trim(),
+                excludeKeyword = excludeKeyword.trim(),
+                autoRun = autoRun,
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+        )
+    }
+
+    fun setProactiveEnabled(id: String, enabled: Boolean) =
+        proactiveChange { proactiveManager.setEnabled(id, enabled) }
+
+    fun deleteProactive(id: String) = proactiveChange { proactiveManager.delete(id) }
+
+    fun runProactiveNow(id: String) = proactiveChange {
+        check(proactiveManager.runNow(id)) { "PROACTIVE_RUN_FAILED" }
+    }
+
+    private fun proactiveChange(action: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                _draftError.value = null
+                _failure.value = null
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                _failure.value = UiOperationFailure.from(error)
+                _draftError.value = AutomationDraftError.ACTION_FAILED
+            }
+        }
+    }
 
     fun alarmPrecision(): AutomationAlarmPrecision = manager.alarmPrecision()
 }

@@ -298,6 +298,16 @@ class LLMRouter(
         snapshot.forEach { call -> runCatching { call.cancel() } }
     }
 
+    /**
+     * Cancel in-flight transports after the OS loses its default network so recovery can start
+     * promptly instead of waiting for the stream idle timeout. Unlike user cancellation this
+     * does not advance [cancellationGeneration].
+     */
+    fun interruptActiveCallsForNetworkLoss() {
+        val snapshot = synchronized(activeCalls) { activeCalls.toList() }
+        snapshot.forEach { call -> runCatching { call.cancel() } }
+    }
+
     override fun currentCancellationGeneration(): Long = cancellationGeneration.get()
 
     override fun wasCancellationRequestedSince(generation: Long): Boolean =

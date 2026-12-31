@@ -59,6 +59,7 @@ internal class TaskTurnSession(
     internal val eventStore get() = services.eventStore
     internal val blobStore get() = services.blobStore
     internal val runtimeInfo get() = services.runtimeInfo
+    internal val networkRecovery get() = services.networkRecovery
     internal val MAX_TASK_NOTE_CHARS get() = services.MAX_TASK_NOTE_CHARS
     internal val workspaceContextReader get() = services.workspaceContextReader
     internal val modelContextAssembler get() = services.modelContextAssembler
@@ -356,8 +357,47 @@ internal class TaskTurnSession(
      */
     suspend fun settlePendingDurableRound(diagnosticCode: String) = roundSession.settle(diagnosticCode, requestMetrics)
 
-    suspend fun retryModelRequest(diagnostic: String, error: Throwable? = null): Boolean {
+    suspend fun retryModelRequest(
+        diagnostic: String,
+        error: Throwable? = null,
+        requestPlan: com.droidance.core.model.llm.ModelStreamPlan? = null
+    ): Boolean {
         if (!ModelRoundRetryPolicy.shouldRetry(false, false, llmTransientRetries, llmTransientRetryLimit)) return false
+        if (modelRecoveryBudget.retryDelayMs(llmTransientRetryBackoffMs, llmTransientRetries + 1, error) == null) {
+            return false
+        }
+        if (requestPlan != null && thresholds.llmNetworkRecoveryTimeoutMs > 0L) {
+            val taskWallRemaining = if (maxDeviceTaskWallMs > 0L)
+                (maxDeviceTaskWallMs - activeElapsedMs()).coerceAtLeast(0L) else Long.MAX_VALUE
+            val waitMs = NetworkRecoveryPolicy.waitBudgetMs(
+                configuredTimeoutMs = thresholds.llmNetworkRecoveryTimeoutMs,
+                remainingRecoveryMs = modelRecoveryBudget.remainingMs(),
+                taskWallRemainingMs = taskWallRemaining
+            )
+            val requireValidatedInternet = requestPlan.requiresValidatedInternet
+            if (waitMs > 0L && !networkRecovery.isAvailable(requireValidatedInternet)) {
+                val attempt = llmTransientRetries + 1
+                debugLogManager.appendEvent(
+                    "Model network unavailable; waiting before retry: diagnostic=$diagnostic attempt=$attempt " +
+                        "wait_ms=$waitMs require_validated=$requireValidatedInternet " +
+                        "remaining_ms=${modelRecoveryBudget.remainingMs()}"
+                )
+                val startedAt = System.nanoTime()
+                val available = networkRecovery.awaitAvailable(waitMs, requireValidatedInternet)
+                val waitedMs = (System.nanoTime() - startedAt) / 1_000_000
+                if (!available) {
+                    debugLogManager.appendEvent(
+                        "Model network recovery timed out: diagnostic=$diagnostic attempt=$attempt " +
+                            "waited_ms=$waitedMs remaining_ms=${modelRecoveryBudget.remainingMs()}"
+                    )
+                    return false
+                }
+                debugLogManager.appendEvent(
+                    "Model network recovered; resuming retry: diagnostic=$diagnostic attempt=$attempt " +
+                        "waited_ms=$waitedMs remaining_ms=${modelRecoveryBudget.remainingMs()}"
+                )
+            }
+        }
         val retryDelay = modelRecoveryBudget.retryDelayMs(llmTransientRetryBackoffMs, llmTransientRetries + 1, error)
             ?: return false
         settlePendingDurableRound(diagnostic)

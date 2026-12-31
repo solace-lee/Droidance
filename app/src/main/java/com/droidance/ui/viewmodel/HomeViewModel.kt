@@ -30,6 +30,7 @@ import com.droidance.core.agent.templates.TaskTemplateReducer
 import com.droidance.templates.LocalTaskTemplateRepository
 import com.droidance.agent.ConversationSubmissionMode
 import com.droidance.core.agent.device.ExecutionSpace
+import com.droidance.core.agent.device.ExecutionSpaceRequestPolicy
 import com.droidance.core.model.llm.ModelStreamPlan
 import com.droidance.core.model.llm.providerHttpException
 import com.droidance.settings.ProviderConfigManager
@@ -557,8 +558,12 @@ class HomeViewModel @Inject constructor(
             return false
         }
         val options = captureComposerOptions() ?: return false
+        val executionSpace = when {
+            mainScreen || ExecutionSpaceRequestPolicy.requiresMainScreen(text) -> ExecutionSpace.MAIN_SCREEN
+            else -> options.space
+        }
         val request = TurnRequest.create(source = MessageSource.DIRECT, rawText = text.trim(),
-            images = emptyList(), modelPlan = options.modelPlan, executionSpace = if (mainScreen) ExecutionSpace.MAIN_SCREEN else options.space, speakReply = speakReply,
+            images = emptyList(), modelPlan = options.modelPlan, executionSpace = executionSpace, speakReply = speakReply,
             requestedSkills = requestedSkills)
         submitMessage(request, imageUris.map { it.toString() }, submissionMode) {
             val base64List = withContext(Dispatchers.IO) { imageUris.mapNotNull { uri ->
@@ -589,12 +594,16 @@ class HomeViewModel @Inject constructor(
             return false
         }
         val options = captureComposerOptions() ?: return false
+        val executionSpace = when {
+            mainScreen || ExecutionSpaceRequestPolicy.requiresMainScreen(text) -> ExecutionSpace.MAIN_SCREEN
+            else -> options.space
+        }
         val request = TurnRequest.create(
             source = MessageSource.DIRECT,
             rawText = text,
             images = imageBase64List.ifEmpty { imageBase64?.let(::listOf).orEmpty() },
             modelPlan = options.modelPlan,
-            executionSpace = if (mainScreen) ExecutionSpace.MAIN_SCREEN else options.space, speakReply = speakReply,
+            executionSpace = executionSpace, speakReply = speakReply,
             requestedSkills = requestedSkills
         )
         submitMessage(request, imageUris, submissionMode)
@@ -626,14 +635,22 @@ class HomeViewModel @Inject constructor(
 
     private var continuationPending = false
 
-    fun continueInterruptedTask(turnId: String) {
+    fun continueInterruptedTask(turnId: String) = recoverTaskInternal(turnId, mode = null)
+
+    fun recoverTask(turnId: String, mode: com.droidance.core.agent.TaskRecoveryMode) =
+        recoverTaskInternal(turnId, mode)
+
+    private fun recoverTaskInternal(
+        turnId: String,
+        mode: com.droidance.core.agent.TaskRecoveryMode?
+    ) {
         if (continuationPending || rejectQuarantinedThreadWrite() ||
             conversationTasks.activeTasks.value.values.any { it.isNotEmpty() }) return
         val options = captureComposerOptions() ?: return
         continuationPending = true
         viewModelScope.launch {
             try {
-                val request = runtimeClient.prepareContinuation(conversationId, turnId)
+                val request = runtimeClient.prepareContinuation(conversationId, turnId, mode)
                 if (request == null) {
                     _errorEvent.tryEmit(ContextCompat.getContextForLanguage(context)
                         .getString(R.string.execution_continue_unavailable))

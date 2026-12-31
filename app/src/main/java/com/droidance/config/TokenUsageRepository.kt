@@ -116,6 +116,14 @@ class TokenUsageRepository @Inject constructor(
         _turnRecords.value = _turnRecords.value - removed.toSet()
     }
 
+    /** Removes all recorded request and per-turn usage statistics. */
+    @Synchronized
+    fun clearAll() {
+        prefs.edit().clear().apply()
+        _turnRecords.value = emptyList()
+        _records.value = emptyList()
+    }
+
     fun getAll(): List<DailyUsage> = records.value
 
     private fun loadAll(): List<DailyUsage> = prefs.all.filterKeys { !it.startsWith(TURN_PREFIX) }.values

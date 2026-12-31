@@ -188,6 +188,8 @@ data class RuntimeThresholds(
     val llmTransientRetryLimit: Int,
     @SerialName("llm_transient_retry_backoff_ms")
     val llmTransientRetryBackoffMs: Long,
+    @SerialName("llm_network_recovery_timeout_ms")
+    val llmNetworkRecoveryTimeoutMs: Long = 180_000,
     @SerialName("llm_recovery_timeout_ms")
     val llmRecoveryTimeoutMs: Long,
     @SerialName("llm_round_timeout_ms")
@@ -287,6 +289,7 @@ data class RuntimeThresholds(
         require(manualTakeoverTransitionDebounceMs >= 0)
         require(llmTransientRetryLimit >= 0)
         require(llmTransientRetryBackoffMs >= 0)
+        require(llmNetworkRecoveryTimeoutMs >= 0)
         require(llmRecoveryTimeoutMs > 0)
         require(llmRoundTimeoutMs >= 0)
         require(llmFirstEventTimeoutMs >= 0 && llmStreamIdleTimeoutMs >= 0 && llmFirstOutputTimeoutMs >= 0)

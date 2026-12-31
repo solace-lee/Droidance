@@ -297,6 +297,18 @@ class LocalDeviceKnowledgeRepository @Inject constructor(
         }
     }
 
+    suspend fun clearAll() = mutex.withLock {
+        remote?.let { client ->
+            applyRemoteState(client.command("knowledge", Bundle().apply {
+                putString("operation", "clear")
+            }))
+            return@withLock
+        }
+        withContext(Dispatchers.IO) {
+            persist(DeviceKnowledgeState())
+        }
+    }
+
     suspend fun exportJson(): String {
         remote?.let { client ->
             return requireNotNull(client.command("knowledge", Bundle().apply {

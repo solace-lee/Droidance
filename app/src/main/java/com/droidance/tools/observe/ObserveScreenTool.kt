@@ -55,7 +55,8 @@ class ObserveScreenTool @Inject constructor(
     private val capabilityRegistry: Lazy<RuntimeCapabilityRegistry>,
     private val executionContextStore: ExecutionContextStore,
     private val virtualSpaceManager: Lazy<com.droidance.agent.device.VirtualSpaceManager>,
-    private val accessibilityReader: AccessibilityScreenReader
+    private val accessibilityReader: AccessibilityScreenReader,
+    private val privacyPolicies: com.droidance.privacy.AppPrivacyPolicyStore
 ) {
     data class PublishedVisionFrame(
         val imageBase64: String?,
@@ -238,13 +239,19 @@ class ObserveScreenTool @Inject constructor(
         val capabilitySnapshot = registry.current()
         val executionContext = executionContextStore.requireCurrent()
         val displayId = executionContext.displayId
+        privacyBlockedScreen(runCatching {
+            localActionVerifier.currentForegroundPackageForContext(executionContext)
+        }.getOrNull())?.let { return it }
         if (accessibilityReader.isEnabled()) {
             val expectedPackage = runCatching {
                 localActionVerifier.currentForegroundPackageForContext(executionContext)
             }.getOrNull()
             val snapshot = accessibilityReader.captureSettled(executionContext, expectedPackage)
-            if (snapshot != null && snapshot.readableText.isNotBlank()) {
-                return publishAccessibilityObservation(snapshot, totalStarted)
+            if (snapshot != null) {
+                privacyBlockedScreen(snapshot.packageName ?: expectedPackage)?.let { return it }
+                if (snapshot.readableText.isNotBlank()) {
+                    return publishAccessibilityObservation(snapshot, totalStarted)
+                }
             }
             debugLogManager.appendEvent(
                 "observe_screen accessibility unavailable or empty; falling back to screen capture"
@@ -309,6 +316,10 @@ class ObserveScreenTool @Inject constructor(
         val ownPackages = setOf(appContext.packageName, "com.droidance", "com.droidance.debug")
         val fgPkg = prepared?.takeIf { !executionContext.isVirtualSpace }?.foregroundComponent?.substringBefore('/')
             ?: localActionVerifier.currentForegroundPackageForContext(executionContext)
+        privacyBlockedScreen(fgPkg)?.let {
+            publishPendingScreenshot(null, MODE_NONE)
+            return it
+        }
         if (fgPkg in ownPackages) {
             debugLogManager.appendEvent("observe_screen foreground is Droidance ($fgPkg)")
             publishPendingScreenshot(null, MODE_NONE)
@@ -440,6 +451,7 @@ class ObserveScreenTool @Inject constructor(
         snapshot: AccessibilityScreenSnapshot,
         startedAtMs: Long
     ): ToolExecutionResult {
+        privacyBlockedScreen(snapshot.packageName)?.let { return it }
         val output = snapshot.modelOutput
         val size = snapshot.width to snapshot.height
         publishPendingScreenshot(
@@ -474,6 +486,21 @@ class ObserveScreenTool @Inject constructor(
 
     fun cacheAccessibilitySnapshot(snapshot: AccessibilityScreenSnapshot) {
         setLastDumpElements?.invoke(snapshot.nodes.map(::toDumpElement))
+    }
+
+    private fun privacyBlockedScreen(packageName: String?): ToolExecutionResult? {
+        val pkg = packageName?.trim()?.takeIf(String::isNotBlank) ?: return null
+        val policy = privacyPolicies.policyFor(pkg) ?: return null
+        if (policy.mode == com.droidance.privacy.AppPrivacyMode.ALLOW) return null
+        return ToolProtocolResult.notExecuted(
+            code = "APP_PRIVACY_SCREEN_BLOCKED",
+            retryable = false,
+            details = buildJsonObject {
+                put("package", JsonPrimitive(pkg))
+                put("policy", JsonPrimitive(policy.mode.name))
+                put("reason", JsonPrimitive("Screen observation is blocked by the Droidance app privacy policy"))
+            }
+        )
     }
 
     private fun toDumpElement(

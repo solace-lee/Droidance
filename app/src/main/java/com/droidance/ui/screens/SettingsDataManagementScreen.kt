@@ -108,14 +108,27 @@ fun SettingsDataManagementScreen(
 
     pendingClear?.let { kind ->
         val isConversations = kind == "conversations"
+        val isLogs = kind == "logs"
         com.droidance.ui.components.GlassAlertDialog(
             onDismissRequest = { pendingClear = null },
-            title = stringResource(if (isConversations) R.string.settings_clear_conversations_title else R.string.settings_clear_logs_title),
-            text = stringResource(if (isConversations) R.string.settings_clear_conversations_message else R.string.settings_clear_logs_message),
+            title = stringResource(when {
+                isConversations -> R.string.settings_clear_conversations_title
+                isLogs -> R.string.settings_clear_logs_title
+                else -> R.string.settings_clear_all_title
+            }),
+            text = stringResource(when {
+                isConversations -> R.string.settings_clear_conversations_message
+                isLogs -> R.string.settings_clear_logs_message
+                else -> R.string.settings_clear_all_message
+            }),
             confirmLabel = stringResource(R.string.settings_clear_confirm),
             destructive = true,
             onConfirm = {
-                if (isConversations) viewModel.clearAllConversations() else viewModel.clearLogData()
+                when {
+                    isConversations -> viewModel.clearAllConversations()
+                    isLogs -> viewModel.clearLogData()
+                    else -> viewModel.clearAllAssistantData()
+                }
                 pendingClear = null
             },
             dismissLabel = stringResource(R.string.common_cancel),
@@ -285,6 +298,15 @@ fun SettingsDataManagementScreen(
                         enabled = !dataBusy,
                         loading = uiState.dataClearing == com.droidance.ui.viewmodel.DataClearTarget.CONVERSATIONS,
                         onClick = { pendingClear = "conversations" }
+                    )
+                    SettingsInsetDivider()
+                    SettingsActionItem(
+                        title = stringResource(R.string.settings_clear_all),
+                        subtitle = stringResource(R.string.settings_clear_all_detail),
+                        actionText = stringResource(R.string.settings_clear_confirm),
+                        enabled = !dataBusy,
+                        loading = uiState.dataClearing == com.droidance.ui.viewmodel.DataClearTarget.ALL,
+                        onClick = { pendingClear = "all" }
                     )
                 }
             }

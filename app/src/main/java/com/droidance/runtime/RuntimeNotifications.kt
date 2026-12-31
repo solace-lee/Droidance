@@ -18,11 +18,23 @@ internal object RuntimeNotifications {
     private val delivery = Executors.newSingleThreadExecutor { Thread(it, "DroidanceNotifications") }
 
     fun post(context: Context, id: Int, title: Int, text: String, ongoing: Boolean = false): Boolean {
+        return postText(context, id, context.getString(title), text, ongoing)
+    }
+
+    fun postText(
+        context: Context,
+        id: Int,
+        title: String,
+        text: String,
+        ongoing: Boolean = false,
+        prefillPrompt: String? = null
+    ): Boolean {
         val entry = EntryPointAccessors.fromApplication(context, RuntimeOwnerEntryPoint::class.java)
         if (!ongoing && entry.foreground().isInForeground) return true
         val arguments = Bundle().apply {
-            putInt("id", id); putString("title", context.getString(title)); putString("text", text)
+            putInt("id", id); putString("title", title); putString("text", text)
             putBoolean("ongoing", ongoing)
+            prefillPrompt?.takeIf(String::isNotBlank)?.let { putString("prefillPrompt", it) }
             putString("statusChannel", context.getString(com.droidance.R.string.task_service_channel_name))
             putString("resultChannel", context.getString(com.droidance.R.string.task_done_channel_name))
         }

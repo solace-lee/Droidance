@@ -8,6 +8,12 @@
     <string name="voice_read_on">Read replies aloud</string>
     <string name="voice_read_off">Mute replies</string>
     <string name="voice_main">Main screen</string>
+    <string name="floating_assistant_ready">Ready for a voice command</string>
+    <string name="floating_voice_command">Speak to Droidance</string>
+    <string name="floating_type_command">Type to Droidance</string>
+    <string name="floating_prompt_hint">Tell Droidance what to do next</string>
+    <string name="floating_open_app">Open Droidance</string>
+    <string name="floating_close">Close floating window</string>
     <string name="voice_virtual">Virtual screen</string>
     <string name="voice_busy">Finish the active task before using this screen.</string>
     <string name="voice_continue">Continue</string>

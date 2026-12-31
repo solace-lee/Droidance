@@ -5,8 +5,13 @@ package com.droidance.runtime
 import android.content.Context
 import android.os.Bundle
 import com.droidance.agent.AgentRuntime
+import com.droidance.agent.FloatingAssistantMode
+import com.droidance.agent.FloatingAssistantSnapshot
 import com.droidance.agent.ManualTakeoverState
 import com.droidance.agent.device.RuntimeDriverBinderReceiver
+import com.droidance.automation.ProactiveRule
+import com.droidance.privacy.AppPrivacyPolicy
+import com.droidance.remote.RemoteWorkerConfig
 import com.droidance.core.agent.*
 import com.droidance.core.agent.safety.ToolApprovalScope
 import com.droidance.core.agent.safety.ToolCapability
@@ -66,6 +71,9 @@ class RuntimeProcessClient @Inject constructor(
     val turnUsage = MutableStateFlow<List<com.droidance.config.TokenUsageRepository.TurnUsage>>(emptyList())
     val automationDefinitions = MutableStateFlow<List<com.droidance.automation.AutomationDefinition>>(emptyList())
     val automationOccurrences = MutableStateFlow<List<com.droidance.automation.AutomationOccurrence>>(emptyList())
+    val proactiveRules = MutableStateFlow<List<ProactiveRule>>(emptyList())
+    val privacyPolicies = MutableStateFlow<List<AppPrivacyPolicy>>(emptyList())
+    val remoteWorkers = MutableStateFlow<List<RemoteWorkerConfig>>(emptyList())
     val takeovers = MutableStateFlow<List<com.droidance.automation.AppTakeoverWatch>>(emptyList())
     val takeoverRevision = MutableStateFlow(0L)
     val queuedTasks = MutableStateFlow<Map<String, List<com.droidance.agent.ActiveConversationTask>>>(emptyMap())
@@ -91,8 +99,11 @@ class RuntimeProcessClient @Inject constructor(
     val userInteractionRequest = MutableStateFlow<UserInteractionRequest?>(null)
     val taskTiming = MutableStateFlow<LiveTaskTiming?>(null)
     val skillDraftWorkState = MutableStateFlow(IdleWorkScheduler.State())
+    val floatingAssistant = MutableStateFlow(FloatingAssistantSnapshot())
     @Volatile var activeAgent = "default"
         private set
+    @Volatile private var synchronizedFloatingRevision = -1L
+    private var floatingSyncJob: Job? = null
 
     fun owner(): IAgentRuntimeOwner {
         check(!isOwner) { "The runtime owner does not connect to itself" }
@@ -173,11 +184,16 @@ class RuntimeProcessClient @Inject constructor(
 
     private val speaker by lazy { com.droidance.voice.ReplySpeaker(context) }
 
-    internal suspend fun prepareContinuation(conversationId: String, turnId: String): TurnRequest? =
+    internal suspend fun prepareContinuation(
+        conversationId: String,
+        turnId: String,
+        mode: com.droidance.core.agent.TaskRecoveryMode? = null
+    ): TurnRequest? =
         withContext(Dispatchers.IO) {
             command("prepareContinuation", Bundle().apply {
                 putString("conversationId", conversationId)
                 putString("turnId", turnId)
+                mode?.let { putString("mode", it.wireName) }
             }).getString("request")?.let { Json.decodeFromString<TurnRequest>(it) }
         }
 
@@ -187,14 +203,22 @@ class RuntimeProcessClient @Inject constructor(
         delivery: (Long) -> Unit = {}): AgentRuntime.RuntimeTurnOutcome {
         if (liveControl != null) require(request.executionSpace == ExecutionSpace.MAIN_SCREEN &&
             request.source == MessageSource.DIRECT && !request.speakReply)
-        val island = if (liveControl == null && request.executionSpace == ExecutionSpace.MAIN_SCREEN) withContext(Dispatchers.Main.immediate) {
+        val island = if (liveControl == null && request.executionSpace == ExecutionSpace.MAIN_SCREEN) {
             require(request.source == MessageSource.DIRECT)
-            com.droidance.voice.MainControlIsland(context, this@RuntimeProcessClient, conversationId, request.requestId, request.speakReply)
+            withContext(Dispatchers.Main.immediate) {
+                com.droidance.voice.MainControlIsland.obtain(
+                    context = context,
+                    client = this@RuntimeProcessClient,
+                    conversationId = conversationId,
+                    requestId = request.requestId,
+                    modelPlan = request.modelPlan
+                )
+            }
         } else null
+        var outcome: AgentRuntime.RuntimeTurnOutcome? = null
         try {
             withContext(Dispatchers.Main.immediate) {
                 speaker.stop()
-                island?.show()
                 island?.awaitVisible()
             }
             val result = runTask("conversation", Bundle().apply {
@@ -203,16 +227,23 @@ class RuntimeProcessClient @Inject constructor(
                 putBoolean("liveReports", liveControl != null)
                 putString("id", request.requestId)
             }, stream, started, liveControl ?: island?.control, announceMain = island != null, delivery = delivery)
-            val outcome = Json.decodeFromString<AgentRuntime.RuntimeTurnOutcome>(result)
+            outcome = Json.decodeFromString<AgentRuntime.RuntimeTurnOutcome>(result)
+            val resolvedOutcome = requireNotNull(outcome)
             withContext(Dispatchers.Main.immediate) {
-                if ((island?.speech ?: request.speakReply) && !outcome.modelRequestFailed &&
-                    outcome.status !in setOf("cancelled", "error") &&
+                if (request.speakReply && !resolvedOutcome.modelRequestFailed &&
+                    resolvedOutcome.status !in setOf("cancelled", "error") &&
                     !context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)
-                    speaker.speak(outcome.response)
+                    speaker.speak(resolvedOutcome.response)
             }
-            return outcome
+            return resolvedOutcome
         } finally {
-            withContext(NonCancellable + Dispatchers.Main.immediate) { island?.close() }
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                val keepResident = floatingAssistant.value.mode == FloatingAssistantMode.FLOATING
+                island?.finishTask(
+                    keepResident = keepResident,
+                    reply = outcome?.response?.takeIf(String::isNotBlank) ?: lastResponse.value
+                )
+            }
         }
     }
 
@@ -362,6 +393,18 @@ class RuntimeProcessClient @Inject constructor(
                     turnUsage.value = Json.decodeFromString(snapshot.getString("turnUsage")!!)
                     automationDefinitions.value = Json.decodeFromString(snapshot.getString("automationDefinitions")!!)
                     automationOccurrences.value = Json.decodeFromString(snapshot.getString("automationOccurrences")!!)
+                    snapshot.getString("proactiveRules")?.let { encoded ->
+                        runCatching { Json.decodeFromString<List<ProactiveRule>>(encoded) }
+                            .onSuccess { proactiveRules.value = it }
+                    }
+                    snapshot.getString("privacyPolicies")?.let { encoded ->
+                        runCatching { Json.decodeFromString<List<AppPrivacyPolicy>>(encoded) }
+                            .onSuccess { privacyPolicies.value = it }
+                    }
+                    snapshot.getString("remoteWorkers")?.let { encoded ->
+                        runCatching { Json.decodeFromString<List<RemoteWorkerConfig>>(encoded) }
+                            .onSuccess { remoteWorkers.value = it }
+                    }
                     val watches = Json.decodeFromString<List<com.droidance.automation.AppTakeoverWatch>>(snapshot.getString("takeovers")!!)
                     if (watches != takeovers.value) { takeovers.value = watches; takeoverRevision.value += 1L }
                     queuedTasks.value = Json.decodeFromString(snapshot.getString("queuedTasks") ?: "{}")
@@ -393,6 +436,19 @@ class RuntimeProcessClient @Inject constructor(
                     }
                     skillDraftWorkState.value = IdleWorkScheduler.State(snapshot.getInt("skillPending"),
                         snapshot.getBoolean("skillRunning"), snapshot.getInt("skillFailures"))
+                    val floating = snapshot.getBundle("floatingAssistant")?.let { bundle ->
+                        FloatingAssistantSnapshot(
+                            mode = bundle.getString("mode")
+                                ?.let { runCatching { FloatingAssistantMode.valueOf(it) }.getOrNull() }
+                                ?: FloatingAssistantMode.HIDDEN,
+                            revision = bundle.getLong("revision"),
+                            appliedRevision = bundle.getLong("appliedRevision"),
+                            windowVisible = bundle.getBoolean("windowVisible"),
+                            error = bundle.getString("error").orEmpty()
+                        )
+                    } ?: FloatingAssistantSnapshot()
+                    floatingAssistant.value = floating
+                    scheduleFloatingAssistantSync(floating)
                     displayUpdates.trySend(snapshot)
                     lastFailure = null
                 } catch (cancel: CancellationException) { throw cancel }
@@ -404,6 +460,37 @@ class RuntimeProcessClient @Inject constructor(
                 }
                 delay(if (foreground.isInForeground) transport.foregroundPollMs else transport.backgroundPollMs)
             }
+        }
+    }
+
+    private fun scheduleFloatingAssistantSync(snapshot: FloatingAssistantSnapshot) {
+        if (snapshot.revision == synchronizedFloatingRevision) return
+        synchronizedFloatingRevision = snapshot.revision
+        floatingSyncJob?.cancel()
+        floatingSyncJob = scope.launch {
+            var visible = false
+            var error = ""
+            if (snapshot.mode == FloatingAssistantMode.FLOATING) {
+                val island = withContext(Dispatchers.Main.immediate) {
+                    com.droidance.voice.MainControlIsland.ensureResident(context, this@RuntimeProcessClient)
+                }
+                val attached = island.awaitAttached(3_000L)
+                visible = attached && withContext(Dispatchers.Main.immediate) { island.isVisible() }
+                if (!attached) error = "Floating assistant window could not attach to the main display"
+            } else {
+                visible = withContext(Dispatchers.Main.immediate) {
+                    val island = com.droidance.voice.MainControlIsland.current
+                    island?.setFloatingRequested(false)
+                    if (island != null && !island.hasActiveTask()) island.close()
+                    com.droidance.voice.MainControlIsland.current?.isVisible() == true
+                }
+            }
+            if (synchronizedFloatingRevision != snapshot.revision) return@launch
+            send("floatingAssistantStatus", Bundle().apply {
+                putLong("revision", snapshot.revision)
+                putBoolean("visible", visible)
+                putString("error", error)
+            })
         }
     }
 

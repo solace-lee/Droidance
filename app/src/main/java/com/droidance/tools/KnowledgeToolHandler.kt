@@ -15,6 +15,7 @@ import com.droidance.core.agent.device.ExecutionContextStore
 import com.droidance.core.agent.event.ToolExecutionResult
 import com.droidance.knowledge.LocalDeviceKnowledgeRepository
 import com.droidance.settings.ProviderConfigManager
+import com.droidance.voicecontacts.LocalVoiceContactRepository
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -35,6 +36,7 @@ class KnowledgeToolHandler @Inject constructor(
     private val operationRecorder: com.droidance.agent.OperationRecorder,
     private val executionContextStore: ExecutionContextStore,
     private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository,
+    private val voiceContactRepository: LocalVoiceContactRepository,
     private val providerConfigManager: ProviderConfigManager
 ) {
     fun installedVersions(packages: Set<String>) = experiences.installedVersions(packages)
@@ -71,6 +73,7 @@ class KnowledgeToolHandler @Inject constructor(
         ))
         register(KnowledgeTool(
             repository = deviceKnowledgeRepository,
+            voiceContacts = voiceContactRepository,
             description = ruleConfigManager.readMarkdownSection("self_model.md", "knowledge_tool_description"),
             queryContent = queryContent,
             scope = {

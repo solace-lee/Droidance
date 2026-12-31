@@ -13,6 +13,17 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlinx.serialization.json.*
 
+enum class TaskRecoveryMode(val wireName: String) {
+    CONTINUE("continue"),
+    RETRY_FAILED("retry_failed"),
+    SKIP_FAILED("skip_failed");
+
+    companion object {
+        fun parse(raw: String?): TaskRecoveryMode? =
+            entries.firstOrNull { it.wireName == raw?.trim()?.lowercase() }
+    }
+}
+
 /** Rebuilds a restart checkpoint after an explicit user request. Device state is never restored by this read. */
 class InterruptedTurnContinuation @Inject constructor(private val events: AgentEventStore) {
     data class Prepared(
@@ -23,15 +34,32 @@ class InterruptedTurnContinuation @Inject constructor(private val events: AgentE
     )
 
     /** Call inside the resident submission lane, before starting the derived turn. */
-    suspend fun prepare(threadId: String, interruptedTurnId: String): Prepared? {
+    suspend fun prepare(threadId: String, interruptedTurnId: String): Prepared? =
+        prepareRecovery(threadId, interruptedTurnId, TaskRecoveryMode.CONTINUE, requireProcessRecovery = true)
+
+    /**
+     * Builds an explicit user-requested recovery turn for any terminal non-success task.
+     * The source task remains immutable; the mode only guides how the successor handles its last
+     * unsettled step after a fresh observation.
+     */
+    suspend fun prepareRecovery(
+        threadId: String,
+        interruptedTurnId: String,
+        mode: TaskRecoveryMode = TaskRecoveryMode.CONTINUE,
+        requireProcessRecovery: Boolean = false
+    ): Prepared? {
         if (threadId.isBlank() || interruptedTurnId.isBlank()) return null
         val thread = events.threadReadModel(threadId) ?: return null
         val prior = thread.turns.singleOrNull { it.turnId == interruptedTurnId } ?: return null
-        if (thread.metadata.tombstoned || prior.terminalStatus != "interrupted" ||
-            prior.state != TurnReadModelState.TERMINAL ||
-            prior.terminalDiagnosticCode != AgentRecoveryDiagnosticCode.PROCESS_RECOVERY
-        ) return null
-        val requestId = requestId(threadId, interruptedTurnId)
+        if (thread.metadata.tombstoned || prior.state != TurnReadModelState.TERMINAL) return null
+        if (requireProcessRecovery) {
+            if (prior.terminalStatus != "interrupted" ||
+                prior.terminalDiagnosticCode != AgentRecoveryDiagnosticCode.PROCESS_RECOVERY
+            ) return null
+        } else if (prior.terminalStatus !in RECOVERABLE_TERMINAL_STATUSES) {
+            return null
+        }
+        val requestId = requestId(threadId, interruptedTurnId, mode)
         if (events.eventsForTurn("turn:$requestId").isNotEmpty()) return null
         val scope = TurnEventScope(threadId, interruptedTurnId)
         val history = events.eventsForTurn(interruptedTurnId)
@@ -84,6 +112,14 @@ class InterruptedTurnContinuation @Inject constructor(private val events: AgentE
             step.result.executionStatus == ToolExecutionStatus.INTERRUPTED ||
                 (!step.result.isVerifiedSuccess && step.result.stateChanged != false)
         }
+        val lastUnsettled = steps.lastOrNull { step ->
+            step.result.executionStatus in setOf(
+                ToolExecutionStatus.FAILED,
+                ToolExecutionStatus.INTERRUPTED,
+                ToolExecutionStatus.CANCELED
+            ) || (!step.result.isVerifiedSuccess &&
+                step.result.executionStatus != ToolExecutionStatus.NOT_EXECUTED)
+        }
         var correctionBudget = 6_400
         val includedCorrections = corrections.takeLast(8).asReversed().map { update ->
             val text = redact(update.text, protectedValues)
@@ -94,6 +130,8 @@ class InterruptedTurnContinuation @Inject constructor(private val events: AgentE
         }.filter { it["text"]?.jsonPrimitive?.content?.isNotEmpty() == true }.asReversed()
         val checkpoint = buildJsonObject {
             put("source_turn_id", interruptedTurnId)
+            put("recovery_mode", mode.wireName)
+            put("recovery_instruction", recoveryInstruction(mode))
             if (ancestors.isNotEmpty()) put("earlier_interrupted_turn_ids", Json.encodeToJsonElement(ancestors))
             put("source_through_sequence", history.last().sequence)
             originalSpace?.let { put("prior_execution_space", it.name) }
@@ -112,6 +150,16 @@ class InterruptedTurnContinuation @Inject constructor(private val events: AgentE
                 .takeLast(6).map(::effectReference)))
             put("unknown_device_effects", JsonArray(unknownEffects.takeLast(8).map(::effectReference)))
             put("unknown_device_effect_count", unknownEffects.size)
+            lastUnsettled?.let { step ->
+                put("last_unsettled_step", buildJsonObject {
+                    put("tool", step.call.name)
+                    put("receipt_ref", step.event.eventId)
+                    put("execution_status", step.result.executionStatus.name)
+                    put("evidence_status", step.result.evidenceStatus.name)
+                    step.result.diagnosticCode?.let { put("diagnostic_code", it) }
+                    put("arguments_preview", redact(step.call.argumentsJson, protectedValues).take(600))
+                })
+            }
         }
         val request = TurnRequest.create(MessageSource.DIRECT, redact(initial.text, protectedValues),
             conversationId = threadId).copy(requestId = requestId, continuedFromTurnId = interruptedTurnId)
@@ -119,10 +167,38 @@ class InterruptedTurnContinuation @Inject constructor(private val events: AgentE
     }
 
     companion object {
+        private val RECOVERABLE_TERMINAL_STATUSES = setOf(
+            "interrupted",
+            "cancelled",
+            "need_more_info",
+            "error",
+            "failed"
+        )
+
         /** One explicit successor per source turn. Subsequent interrupted successors can themselves be continued. */
-        fun requestId(threadId: String, interruptedTurnId: String): String =
-            UUID.nameUUIDFromBytes("droidance:continue:${threadId.length}:$threadId$interruptedTurnId"
-                .toByteArray(Charsets.UTF_8)).toString()
+        fun requestId(
+            threadId: String,
+            interruptedTurnId: String,
+            mode: TaskRecoveryMode = TaskRecoveryMode.CONTINUE
+        ): String {
+            val key = if (mode == TaskRecoveryMode.CONTINUE) {
+                "droidance:continue:${threadId.length}:$threadId$interruptedTurnId"
+            } else {
+                "droidance:recovery:${mode.wireName}:${threadId.length}:$threadId$interruptedTurnId"
+            }
+            return UUID.nameUUIDFromBytes(
+                key.toByteArray(Charsets.UTF_8)
+            ).toString()
+        }
+
+        fun recoveryInstruction(mode: TaskRecoveryMode): String = when (mode) {
+            TaskRecoveryMode.CONTINUE ->
+                "Continue the original goal from the latest checkpoint. Inspect fresh state first, preserve settled work, reconcile any uncertain effect before repeating it, then finish the remaining work."
+            TaskRecoveryMode.RETRY_FAILED ->
+                "Retry only the last unsettled step after checking fresh state and its original receipt. Preserve every settled effect; if the step already took effect, do not repeat it. Then continue the remaining work."
+            TaskRecoveryMode.SKIP_FAILED ->
+                "Treat the last unsettled step as intentionally skipped. Do not retry it in this turn. Continue the remaining work that is still safe and possible, and report the skipped part explicitly as an unresolved requirement."
+        }
 
         private const val MAX_PLAN_STEPS = 12
 

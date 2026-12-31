@@ -1368,7 +1368,7 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
             else -> "partial content received"
         }
         debugLogManager.appendEvent("⚠️ Operator LLM timeout: ${roundTimeoutMs}ms image=$canAttachScreenshot, phase=「$phase」, firstByte=${firstByteMs}ms, discardedToolCalls=${streamProgress.toolCalls.size}, discardedContentLen=${streamProgress.content.length}")
-        if (retryModelRequest("LLM_TIMEOUT_RETRY", e)) return ModelRoundOutcome.RestartRound
+        if (retryModelRequest("LLM_TIMEOUT_RETRY", e, streamRequestPlan)) return ModelRoundOutcome.RestartRound
         settlePendingDurableRound("LLM_TIMEOUT")
         return ModelRoundOutcome.Terminal(modelTimeoutTerminal(fullContent))
     } catch (e: Exception) {
@@ -1434,7 +1434,7 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
                 settlePendingDurableRound("LLM_NO_ACTIONABLE_OUTPUT")
                 return ModelRoundOutcome.Terminal(modelTimeoutTerminal(fullContent))
             }
-            if (retryModelRequest("TRANSPORT_TIMEOUT_RETRY", e)) return ModelRoundOutcome.RestartRound
+            if (retryModelRequest("TRANSPORT_TIMEOUT_RETRY", e, streamRequestPlan)) return ModelRoundOutcome.RestartRound
             settlePendingDurableRound("TRANSPORT_TIMEOUT")
             return ModelRoundOutcome.Terminal(modelTimeoutTerminal(fullContent))
         }
@@ -1482,7 +1482,7 @@ internal suspend fun TaskTurnSession.runModelRound(repairPurpose: RepairPurpose)
                 current = modelOutputBudget,
                 ceiling = thresholds.llmRetryMaxOutputTokens
             )
-            if (retryModelRequest("${failureClass}_RETRY", e)) return ModelRoundOutcome.RestartRound
+            if (retryModelRequest("${failureClass}_RETRY", e, streamRequestPlan)) return ModelRoundOutcome.RestartRound
         }
         settlePendingDurableRound("LLM_EXCEPTION")
         return ModelRoundOutcome.Terminal(TurnResult(

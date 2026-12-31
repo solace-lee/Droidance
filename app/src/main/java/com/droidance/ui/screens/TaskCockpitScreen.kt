@@ -300,7 +300,10 @@ private fun TaskCockpitActionBar(
     state: TaskCockpitUiState,
     viewModel: TaskCockpitViewModel
 ) {
-    if (!state.active && !state.canOpenVirtualSpace) return
+    val presentation = state.presentation
+    val recoverable = !state.active && presentation?.isTerminal == true &&
+        presentation.terminalStatus in setOf("interrupted", "cancelled", "need_more_info", "error", "failed")
+    if (!state.active && !state.canOpenVirtualSpace && !recoverable) return
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
@@ -332,6 +335,23 @@ private fun TaskCockpitActionBar(
                     )
                 ) {
                     Text(stringResource(R.string.task_cockpit_action_stop))
+                }
+            }
+            if (recoverable) {
+                OutlinedButton(onClick = {
+                    viewModel.recoverTask(com.droidance.core.agent.TaskRecoveryMode.CONTINUE)
+                }) {
+                    Text(stringResource(R.string.execution_recovery_continue))
+                }
+                OutlinedButton(onClick = {
+                    viewModel.recoverTask(com.droidance.core.agent.TaskRecoveryMode.RETRY_FAILED)
+                }) {
+                    Text(stringResource(R.string.execution_recovery_retry_failed))
+                }
+                TextButton(onClick = {
+                    viewModel.recoverTask(com.droidance.core.agent.TaskRecoveryMode.SKIP_FAILED)
+                }) {
+                    Text(stringResource(R.string.execution_recovery_skip_failed))
                 }
             }
         }

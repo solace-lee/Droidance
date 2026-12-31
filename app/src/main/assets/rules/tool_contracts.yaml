@@ -22,6 +22,9 @@ tool_contracts:
     result_image_role: NONE
     sensitive_field_paths:
       - query
+      - path
+      - contact_id
+      - alias
       - title
       - summary
       - facts
@@ -42,6 +45,16 @@ tool_contracts:
     result_image_role: NONE
     sensitive_field_paths:
       - instruction
+  proactive:
+    binding: TURN_LOCAL
+    effect: STATE_CHANGING
+    grounds_completion: false
+    label: tool.automation
+    category: SUPPORTING
+    result_image_role: NONE
+    sensitive_field_paths:
+      - instruction
+      - keyword
   program:
     binding: TURN_LOCAL
     effect: STATE_CHANGING
@@ -82,6 +95,17 @@ tool_contracts:
     result_image_role: NONE
     sensitive_field_paths:
       - arguments
+  remote_task:
+    binding: TURN_LOCAL
+    effect: STATE_CHANGING
+    grounds_completion: false
+    label: tool.remote_task
+    category: SUPPORTING
+    result_image_role: NONE
+    sensitive_field_paths:
+      - instruction
+      - context
+      - note
   android_read:
     binding: DEVICE_BOUND
     effect: READ_ONLY

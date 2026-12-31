@@ -184,6 +184,9 @@ private class NativePlatformDriver(private val context: Context) {
         val text = args.getString("text").orEmpty()
         val launch = Intent().setClassName(context.packageName, "com.droidance.MainActivity")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        args.getString("prefillPrompt")?.takeIf(String::isNotBlank)?.let { prompt ->
+            launch.putExtra(com.droidance.MainActivity.EXTRA_PREFILL_PROMPT, prompt)
+        }
         val content = android.app.PendingIntent.getActivity(context, id, launch,
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
         manager.notify(RUNTIME_NOTIFICATION_TAG, id, android.app.Notification.Builder(context, channel.id)

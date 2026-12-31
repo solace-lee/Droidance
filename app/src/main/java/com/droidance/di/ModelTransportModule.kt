@@ -3,6 +3,9 @@
 
 package com.droidance.di
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import com.droidance.core.agent.di.*
 
 import com.droidance.di.*
@@ -16,6 +19,7 @@ import com.droidance.core.device.debug.DiagnosticsCollector
 import com.droidance.core.agent.debug.TaskLatencyTracker
 import dagger.Module
 import dagger.Provides
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
@@ -27,6 +31,7 @@ object ModelTransportModule {
     @Provides
     @Singleton
     fun provideRouter(
+        @ApplicationContext context: Context,
         httpClient: OkHttpClient,
         configuration: ProviderConfigManager,
         reasoning: com.droidance.settings.ReasoningCapabilityRepository,
@@ -77,7 +82,19 @@ object ModelTransportModule {
             override fun debug(tag: String, message: String) { android.util.Log.d(tag, message) }
         },
         clientUserAgent = "Droidance/${com.droidance.BuildConfig.VERSION_NAME}"
-    )
+    ).also { router ->
+        context.getSystemService(ConnectivityManager::class.java)?.let { connectivity ->
+            runCatching {
+                connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                    override fun onLost(network: Network) {
+                        // Abort stalled sockets on the old default network so the agent can retry
+                        // immediately on the replacement network or wait for recovery.
+                        router.interruptActiveCallsForNetworkLoss()
+                    }
+                })
+            }
+        }
+    }
 
     @Provides
     @Singleton

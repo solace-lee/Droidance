@@ -53,9 +53,15 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_DEBUG_TOKEN = "debugToken"
         private const val DEBUG_TOKEN_FILE = "debug_intent_token"
         const val EXTRA_OPEN_UPDATE = "openUpdate"
+        const val EXTRA_PREFILL_PROMPT = "prefillPrompt"
         private const val EXTRA_RESULT_CONVERSATION_ID = "resultConversationId"
 
         fun taskResultIntent(context: Context, conversationId: String): Intent =
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_RESULT_CONVERSATION_ID, conversationId)
+
+        fun conversationIntent(context: Context, conversationId: String): Intent =
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(EXTRA_RESULT_CONVERSATION_ID, conversationId)
@@ -70,6 +76,13 @@ class MainActivity : AppCompatActivity() {
     private var permissionNavigation by mutableStateOf(false)
 
     private var resultConversationId by mutableStateOf<String?>(null)
+    private var prefillPrompt by mutableStateOf<String?>(null)
+
+    private fun acceptPrefillPrompt(source: Intent) {
+        prefillPrompt = source.getStringExtra(EXTRA_PREFILL_PROMPT)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+    }
 
     private fun debugTokenMatches(presented: String?): Boolean {
         val file = File(filesDir, DEBUG_TOKEN_FILE)
@@ -90,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         permissionNavigation = intent.hasExtra(PermissionBroker.EXTRA_PERMISSION_REQUEST_ID)
         resultConversationId = intent.getStringExtra(EXTRA_RESULT_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
+        acceptPrefillPrompt(intent)
         openUpdateIfRequested(intent)
     }
 
@@ -109,6 +123,7 @@ class MainActivity : AppCompatActivity() {
 
         permissionNavigation = intent.hasExtra(PermissionBroker.EXTRA_PERMISSION_REQUEST_ID)
         resultConversationId = intent.getStringExtra(EXTRA_RESULT_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
+        acceptPrefillPrompt(intent)
         openUpdateIfRequested(intent)
         if (BuildConfig.DEBUG) debugTokenMatches(null) // creates the token file on first debug launch
         val debugPrompt = if (BuildConfig.DEBUG) {
@@ -132,7 +147,7 @@ class MainActivity : AppCompatActivity() {
                     onboardingComplete = onboardingComplete,
                     agentRuntime = agentRuntime,
                     lastConversationId = lastConversationId,
-                    initialPrompt = debugPrompt,
+                    initialPrompt = debugPrompt ?: prefillPrompt,
                     initialAutoSend = debugAutoSend,
                     resultConversationId = resultConversationId,
                     permissionNavigation = permissionNavigation,

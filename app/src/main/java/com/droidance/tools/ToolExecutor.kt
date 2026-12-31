@@ -107,7 +107,11 @@ class ToolExecutor @Inject constructor(
     private val workspaceTools: WorkspaceToolHandler,
     private val operationRecorder: com.droidance.agent.OperationRecorder,
     private val subagentTool: SubagentTool,
-    private val mcpTool: McpTool
+    private val mcpTool: McpTool,
+    private val floatingAssistantWindow: FloatingAssistantWindowService,
+    private val proactiveTool: ProactiveTool,
+    private val remoteTaskTool: RemoteTaskTool,
+    private val privacyPolicies: com.droidance.privacy.AppPrivacyPolicyStore
 ) : ScriptExecutionPort, com.droidance.core.agent.ports.ToolExecutorPort {
     override fun canOpenPublicLink(link: String): Boolean = runCatching {
         val uri = android.net.Uri.parse(link)
@@ -515,6 +519,9 @@ class ToolExecutor @Inject constructor(
                 )
                 return finishEvent(rejection)
             }
+            if (toolCall.name == DeviceToolNames.SCREEN_ACT) {
+                privacyBlockedInteraction()?.let { return finishEvent(it) }
+            }
             turnBinding.progress.updateCurrentToolDetail(toolCall.name, toolCall.arguments)
             val executionPath = ExecutionPathClassifier.classify(toolCall.name, toolCall.arguments)
             preActionObservationFinishedAtElapsedMs?.let { finishedAt ->
@@ -666,11 +673,13 @@ class ToolExecutor @Inject constructor(
                                 val expectedPackage = runCatching {
                                     localActionVerifier.currentForegroundPackageForContext(boundExecutionContext)
                                 }.getOrNull()
+                                if (isPrivacyScreenProtected(expectedPackage)) return@launch
                                 val snapshot = accessibilityReader.captureSettled(
                                     execution = boundExecutionContext,
                                     expectedPackage = expectedPackage
                                 )
                                 coroutineContext.ensureActive()
+                                if (isPrivacyScreenProtected(snapshot?.packageName ?: expectedPackage)) return@launch
                                 if (snapshot != null && snapshot.readableText.isNotBlank()) {
                                     if (toolTurnServices.currentOrNull() !== turnBinding) return@launch
                                     invocationState.observations.publishAccessibilitySnapshot(captureToken, snapshot)
@@ -686,6 +695,7 @@ class ToolExecutor @Inject constructor(
                             // Reuse the captured result or publish a fresh frame; readiness is assessed from actual pixels.
                             val autoFrame = reusableFrame ?: invocationState.observations.captureSettledAutoFrame(frameWaitMs)
                             coroutineContext.ensureActive()
+                            if (isPrivacyScreenProtected(autoFrame?.foregroundComponent?.substringBefore('/'))) return@launch
                             if (autoFrame != null) {
                                 val visionProviderAvailable = capabilityRegistry.current().visionProviderAvailable
                                 run {
@@ -1142,6 +1152,7 @@ class ToolExecutor @Inject constructor(
             executionContextStore = executionContextStore,
             deviceBackend = deviceBackend,
             deepLinkKnowledgeStore = deepLinkKnowledgeStore,
+            privacyPolicies = privacyPolicies,
             appendLocalValidation = ::appendLocalValidation,
             isDeepLinkEnabled = { executionSettingsRepository.isDeepLinkEnabled() },
             launchSettlePolicy = { live ->
@@ -1178,6 +1189,8 @@ class ToolExecutor @Inject constructor(
                 .getTyped<com.droidance.automation.AppTakeoverModelSelection>()) },
             notifications = residentNotifications
         ).registerAll()
+        register(proactiveTool)
+        register(remoteTaskTool)
         val keyInput = KeyInputService(deviceBackend)
         val contentQueryService = AndroidContentQueryService(
             context = context,
@@ -1255,6 +1268,7 @@ class ToolExecutor @Inject constructor(
             readScreen = ::readBoundScreen,
             readCrop = ::readBoundCrop,
             openAndroid = appLaunchService::open,
+            manageFloatingWindow = floatingAssistantWindow::control,
             androidReadDescription = ruleConfigManager.readMarkdownSection("device_tools.md", "android_read_description") +
                 "\n" + ruleConfigManager.readMarkdownSection("device_tools.md", "platform_methods"),
             androidActDescription = ruleConfigManager.readMarkdownSection("device_tools.md", "android_act_description") +
@@ -1331,6 +1345,7 @@ class ToolExecutor @Inject constructor(
     }
 
     private suspend fun readBoundScreen(): ToolExecutionResult {
+        privacyBlockedScreenForCurrent()?.let { return it }
         val state = measureTiming("observe_screen.bound_display") { observeScreenTool.execute() }
         val identifiedState = attachPendingObservationReference(state)
         pendingScreenStateText = identifiedState.outputText
@@ -1338,6 +1353,7 @@ class ToolExecutor @Inject constructor(
     }
 
     private suspend fun readBoundCrop(arguments: String): ToolExecutionResult {
+        privacyBlockedScreenForCurrent()?.let { return it }
         val input = Json.parseToJsonElement(arguments).jsonObject
         val scope = toolTurnServices.requireCurrent().sessionContext.let {
             com.droidance.core.agent.event.TurnEventScope(it.threadId, it.turnId)
@@ -1766,7 +1782,7 @@ class ToolExecutor @Inject constructor(
                             ScreenBatchOperation.SCROLL -> scrollGrounding.checkpoint?.let { checkpoint ->
                                 withContext(checkpoint) { touchInput.scroll(payload, observeAfter = false) }
                             } ?: touchInput.scroll(payload, observeAfter = false)
-                            ScreenBatchOperation.SCREENSHOT -> try {
+                            ScreenBatchOperation.SCREENSHOT -> privacyBlockedScreenForCurrent() ?: try {
                                 var collectionReadiness: VisualFrameSampler.Result? = null
                                 // Never let a failed capture reuse evidence from an earlier page.
                                 reusablePostActionFrame = null
@@ -2008,10 +2024,58 @@ class ToolExecutor @Inject constructor(
         val expectedPackage = runCatching {
             localActionVerifier.currentForegroundPackageForContext(execution)
         }.getOrNull()
+        if (isPrivacyScreenProtected(expectedPackage)) return null
         val snapshot = accessibilityReader.captureSettled(execution, expectedPackage) ?: return null
+        if (isPrivacyScreenProtected(snapshot.packageName)) return null
         if (snapshot.readableText.isBlank()) return null
         observeScreenTool.cacheAccessibilitySnapshot(snapshot)
         return snapshot.readableText
+    }
+
+    private suspend fun privacyBlockedScreenForCurrent(): ToolExecutionResult? {
+        val execution = executionContextStore.current() ?: return null
+        val foreground = runCatching {
+            localActionVerifier.currentForegroundPackageForContext(execution)
+        }.getOrNull()
+        return privacyBlockedScreen(foreground)
+    }
+
+    private fun privacyBlockedScreen(packageName: String?): ToolExecutionResult? {
+        val pkg = packageName?.trim()?.takeIf(String::isNotBlank) ?: return null
+        val policy = privacyPolicies.policyFor(pkg) ?: return null
+        if (policy.mode == com.droidance.privacy.AppPrivacyMode.ALLOW) return null
+        return ToolProtocolResult.notExecuted(
+            code = "APP_PRIVACY_SCREEN_BLOCKED",
+            retryable = false,
+            details = buildJsonObject {
+                put("package", JsonPrimitive(pkg))
+                put("policy", JsonPrimitive(policy.mode.name))
+                put("reason", JsonPrimitive("Screen observation is blocked by the Droidance app privacy policy"))
+            }
+        )
+    }
+
+    private fun isPrivacyScreenProtected(packageName: String?): Boolean {
+        val policy = privacyPolicies.policyFor(packageName) ?: return false
+        return policy.mode != com.droidance.privacy.AppPrivacyMode.ALLOW
+    }
+
+    private suspend fun privacyBlockedInteraction(): ToolExecutionResult? {
+        val execution = executionContextStore.current() ?: return null
+        val foreground = runCatching {
+            localActionVerifier.currentForegroundPackageForContext(execution)
+        }.getOrNull() ?: return null
+        val policy = privacyPolicies.policyFor(foreground) ?: return null
+        if (policy.mode != com.droidance.privacy.AppPrivacyMode.BLOCK) return null
+        return ToolProtocolResult.notExecuted(
+            code = "APP_PRIVACY_BLOCKED",
+            retryable = false,
+            details = buildJsonObject {
+                put("package", JsonPrimitive(foreground))
+                put("policy", JsonPrimitive(policy.mode.name))
+                put("reason", JsonPrimitive("Interaction with this app is blocked by the Droidance privacy policy"))
+            }
+        )
     }
 
     private suspend fun performVerifiedTap(

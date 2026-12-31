@@ -56,7 +56,9 @@ data class DeviceKnowledgeRecord(
     val lastUsedAtMs: Long? = null,
     val lastVerifiedAtMs: Long? = null,
     val reviewNote: String? = null,
-    val reviewedAtMs: Long? = null
+    val reviewedAtMs: Long? = null,
+    /** Installed app version observed when a workflow playbook was recorded. */
+    val appVersion: String? = null
 ) {
     init {
         require(schemaVersion == CURRENT_DEVICE_KNOWLEDGE_SCHEMA_VERSION) {
@@ -89,6 +91,9 @@ data class DeviceKnowledgeRecord(
         }
         require(reviewedAtMs == null || reviewedAtMs >= 0L) {
             "Device knowledge reviewedAtMs cannot be negative"
+        }
+        require(appVersion == null || appVersion.length <= 120) {
+            "Device knowledge appVersion is too long"
         }
     }
 
@@ -469,6 +474,7 @@ object DeviceKnowledgeReducer {
             summary = record.summary.trim(),
             packageName = record.packageName?.trim()?.takeIf(String::isNotBlank),
             screenKey = record.screenKey?.trim()?.takeIf(String::isNotBlank),
+            appVersion = record.appVersion?.trim()?.takeIf(String::isNotBlank),
             facts = record.facts.map(String::trim).filter(String::isNotBlank).distinct(),
             steps = record.steps.map(String::trim).filter(String::isNotBlank),
             preconditions = record.preconditions.map(String::trim).filter(String::isNotBlank).distinct(),
