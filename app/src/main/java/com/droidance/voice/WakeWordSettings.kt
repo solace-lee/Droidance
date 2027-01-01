@@ -9,7 +9,11 @@ import com.droidance.R
 data class WakeWordSettings(
     val enabled: Boolean = false,
     val phrase: String,
-    val sensitivity: Float = DEFAULT_SENSITIVITY
+    val sensitivity: Float = DEFAULT_SENSITIVITY,
+    val soundFeedback: Boolean = true,
+    val hapticFeedback: Boolean = true,
+    val captionsEnabled: Boolean = true,
+    val sendMode: WakeSendMode = WakeSendMode.CONFIRM
 ) {
     fun normalized(): WakeWordSettings = copy(
         phrase = normalizePhrase(phrase),
@@ -34,11 +38,26 @@ data class WakeWordSettings(
     }
 }
 
+enum class WakeSendMode(val wireName: String) {
+    AUTO("auto"),
+    CONFIRM("confirm"),
+    MANUAL("manual");
+
+    companion object {
+        fun parse(value: String?): WakeSendMode =
+            entries.firstOrNull { it.wireName == value } ?: CONFIRM
+    }
+}
+
 object WakeWordSettingsStore {
     private const val PREFS = "wake_word"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_PHRASE = "phrase"
     private const val KEY_SENSITIVITY = "sensitivity"
+    private const val KEY_SOUND = "sound_feedback"
+    private const val KEY_HAPTIC = "haptic_feedback"
+    private const val KEY_CAPTIONS = "captions"
+    private const val KEY_SEND_MODE = "send_mode"
 
     fun read(context: Context): WakeWordSettings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -49,7 +68,11 @@ object WakeWordSettingsStore {
             sensitivity = prefs.getFloat(
                 KEY_SENSITIVITY,
                 WakeWordSettings.DEFAULT_SENSITIVITY
-            )
+            ),
+            soundFeedback = prefs.getBoolean(KEY_SOUND, true),
+            hapticFeedback = prefs.getBoolean(KEY_HAPTIC, true),
+            captionsEnabled = prefs.getBoolean(KEY_CAPTIONS, true),
+            sendMode = WakeSendMode.parse(prefs.getString(KEY_SEND_MODE, null))
         ).normalized()
     }
 
@@ -60,6 +83,10 @@ object WakeWordSettingsStore {
                 .putBoolean(KEY_ENABLED, normalized.enabled)
                 .putString(KEY_PHRASE, normalized.phrase)
                 .putFloat(KEY_SENSITIVITY, normalized.sensitivity)
+                .putBoolean(KEY_SOUND, normalized.soundFeedback)
+                .putBoolean(KEY_HAPTIC, normalized.hapticFeedback)
+                .putBoolean(KEY_CAPTIONS, normalized.captionsEnabled)
+                .putString(KEY_SEND_MODE, normalized.sendMode.wireName)
                 .commit()
         ) { "Wake word settings could not be saved" }
     }

@@ -139,6 +139,7 @@ See [CONTRIBUTING](CONTRIBUTING.md) for development conventions and validation.
 - **Recoverable tasks**: continue a failed or interrupted task, retry its failed step, or skip that step while preserving the original task and checkpoint.
 - **Demonstration to skill**: demonstrate a workflow once to create a skill draft and a versioned app playbook; app upgrades mark the playbook for review or re-recording.
 - **Proactive triggers**: notification keyword rules and charger connected/disconnected triggers post suggestions by default; automatic execution requires explicit opt-in.
+- **Wake-word feedback and live captions**: a short chime, double vibration and a floating caption card confirm detection (falling back to a notification without overlay permission). Captions stream as you speak, and voice edits such as cancel, retry, undo, "change X to Y", "not X, but Y" and "no, ..." correct the draft before sending; choose immediate send, a 1.5s confirmation window or manual confirmation.
 - **File and document intake**: share images, PDFs, text, JSON and tables from Android's share sheet; PDF pages are rendered as images automatically.
 - **Unified task and model dashboards**: Workbench Tasks shows status, duration, tokens, artifacts and pending approvals; Workbench Models shows success rate, latency, cache hit rate, fallback order and plain-language failure explanations.
 - **Privacy console**: set per-app Allow, No screen or Block policies; protected screens are stopped before screenshots or accessibility text reach the model. Settings includes one-tap clearing of assistant data.
@@ -240,7 +241,7 @@ Runtime permissions can be revoked in system settings at any time. After wireles
 
 ## 🗺️ Roadmap
 
-- See [ROADMAP.md](ROADMAP.md): 0.6.6 shipped task recovery, skills from demonstrations, the full floating assistant, proactive triggers and versioned app playbooks; 0.6.7 shipped file intake, remote collaboration, the unified task dashboard, the privacy console and model cost analytics.
+- See [ROADMAP.md](ROADMAP.md): 0.6.6 shipped task recovery, skills from demonstrations, the full floating assistant, proactive triggers and versioned app playbooks; 0.6.7 shipped file intake, remote collaboration, the unified task dashboard, the privacy console and model cost analytics; 0.6.8 upgrades wake-word feedback with live captions, voice editing and send confirmation.
 - [ ] Pro and Ultra modes: more advanced operations and Geek Mode
 - [ ] Sub-agents: run sub-agent tasks in parallel across virtual spaces
 

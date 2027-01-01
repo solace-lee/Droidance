@@ -43,3 +43,11 @@ This file records the agreed assistant-upgrade sequence.
    - Displays the active same-provider fallback order and marks when fallback is active.
    - Groups failed turns by diagnostic code and explains common failures in plain language.
 
+## Wake-word experience (0.6.8): visible, editable voice input (shipped)
+
+- **Immediate wake feedback**: synthesized chime, double-pulse haptic and a floating obsidian caption card; falls back to a heads-up notification when overlay permission is unavailable.
+- **Live streaming captions**: finalized prefix and translucent interim tail update while the user speaks; cancelled drafts never enter conversation history or model requests.
+- **Voice editing**: cancel, retry, undo last clause, "change X to Y", "not X, but Y" and natural self-corrections ("不对，...") are resolved locally with visible diff highlights.
+- **Send confirmation**: choose immediate send, a 1.5s confirmation window (default) or manual confirmation; speaking again during the countdown or tapping Edit pauses/replaces the auto-send.
+- **Recovery**: empty or silent commands show a clear error cue and automatically listen once more without requiring the wake word again.
+

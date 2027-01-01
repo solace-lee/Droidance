@@ -18,9 +18,6 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.Log
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
@@ -53,7 +50,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Low-power foreground keyword listener. The bundled model runs fully offline and
@@ -99,6 +95,8 @@ class WakeWordService : Service() {
     private val notifications get() = getSystemService(NotificationManager::class.java)
     private var loop: Job? = null
     private var stopping = false
+    private lateinit var cuePlayer: WakeWordCuePlayer
+    private lateinit var feedbackPresenter: WakeWordFeedbackPresenter
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -114,11 +112,14 @@ class WakeWordService : Service() {
                 setShowBadge(false)
             }
         )
+        cuePlayer = WakeWordCuePlayer()
+        feedbackPresenter = WakeWordFeedbackPresenter(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP || stopping) {
+            if (::feedbackPresenter.isInitialized) feedbackPresenter.hide()
             disableSettings()
             running.value = false
             stopSelf()
@@ -189,57 +190,196 @@ class WakeWordService : Service() {
                 }
                 if (!detected) continue
 
-                vibrate()
-                updateNotification(R.string.wake_word_capturing)
-                val voiceSettings = commandSettings()
-                if (voiceSettings == null) {
-                    updateNotification(R.string.wake_word_speech_missing)
-                    delay(2_000)
-                    continue
-                }
-                val command = try {
-                    withTimeoutOrNull(25_000) {
-                        testRecognition(this@WakeWordService, voiceSettings)
-                    }?.trim().orEmpty()
+                try {
+                    handleWake()
                 } catch (cancel: CancellationException) {
                     throw cancel
-                } catch (_: Exception) {
-                    ""
-                }
-                if (command.isBlank()) {
-                    updateNotification(R.string.wake_word_listening)
-                    delay(300)
-                    continue
-                }
-
-                updateNotification(R.string.wake_word_processing)
-                val outcome = runCatching { runCommand(command) }
-                    .onFailure { error ->
-                        if (error is CancellationException) throw error
-                    }
-                    .getOrNull()
-                if (outcome == null) {
-                    updateNotification(R.string.wake_word_model_missing)
-                    delay(2_000)
-                    continue
-                }
-                val reply = if (outcome.modelRequestFailed || outcome.status in setOf("error", "cancelled")) {
-                    ""
-                } else {
-                    PublicAssistantText.sanitize(outcome.response).trim()
-                }
-                if (reply.isNotBlank()) {
-                    runCatching { speakReply(this@WakeWordService, voiceSettings, reply) }
-                    delay(450)
-                } else if (outcome.modelRequestFailed || outcome.status in setOf("error", "cancelled")) {
+                } catch (error: Exception) {
+                    Log.w(TAG, "Wake command session failed", error)
+                    feedbackPresenter.hide()
                     updateNotification(R.string.wake_word_command_failed)
-                    delay(1_200)
+                    delay(1_200L)
                 }
             }
         } finally {
             spotter.release()
+            feedbackPresenter.hide()
             if (!WakeWordSettingsStore.read(this@WakeWordService).enabled) stopSelf()
         }
+    }
+
+    private suspend fun handleWake() {
+        var wakeSettings = WakeWordSettingsStore.read(this)
+        val voiceSettings = commandSettings()
+        if (voiceSettings == null) {
+            showTerminalState(
+                WakeWordUiState(
+                    phase = WakeWordPhase.ERROR,
+                    failure = WakeWordFailure.RECOGNIZER_UNAVAILABLE,
+                    detailText = getString(R.string.wake_word_speech_missing)
+                ),
+                wakeSettings,
+                cue = WakeCue.ERROR,
+                holdMs = 1_800L
+            )
+            return
+        }
+
+        val wakeCueMs = if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.WAKE) else 0L
+        if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.WAKE)
+        val listeningPrompt = WakeWordUiState(phase = WakeWordPhase.LISTENING)
+        feedbackPresenter.show(listeningPrompt, NoopWakeWordActions, wakeSettings)
+        updateNotification(listeningPrompt, wakeSettings.captionsEnabled)
+        if (wakeCueMs > 0L) delay(wakeCueMs + 70L)
+
+        var attempt = 0
+        while (attempt < 2) {
+            wakeSettings = WakeWordSettingsStore.read(this)
+            updateNotification(getString(R.string.wake_word_capturing))
+            var sessionPresented = false
+            val outcome = runWakeCommandSession(
+                context = this,
+                voiceSettings = voiceSettings,
+                wakeSettings = wakeSettings
+            ) { state, actions ->
+                if (!sessionPresented) {
+                    feedbackPresenter.show(state, actions, wakeSettings)
+                    sessionPresented = true
+                } else {
+                    feedbackPresenter.update(state)
+                }
+                updateNotification(state, wakeSettings.captionsEnabled)
+            }
+
+            when (outcome) {
+                is WakeCommandOutcome.Submitted -> {
+                    val processing = WakeWordUiState(
+                        phase = WakeWordPhase.PROCESSING,
+                        stableText = outcome.text
+                    )
+                    feedbackPresenter.update(processing)
+                    updateNotification(processing, wakeSettings.captionsEnabled)
+                    if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.SEND)
+                    if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.SEND)
+
+                    val result = runCatching { runCommand(outcome.text) }
+                        .onFailure { error ->
+                            if (error is CancellationException) throw error
+                        }
+                        .getOrNull()
+                    if (result == null) {
+                        showTerminalState(
+                            WakeWordUiState(
+                                phase = WakeWordPhase.ERROR,
+                                stableText = outcome.text,
+                                failure = WakeWordFailure.REQUEST_FAILED,
+                                detailText = getString(R.string.wake_word_model_missing)
+                            ),
+                            wakeSettings,
+                            cue = WakeCue.ERROR,
+                            holdMs = 1_800L
+                        )
+                        return
+                    }
+                    val reply = if (result.modelRequestFailed || result.status in setOf("error", "cancelled")) {
+                        ""
+                    } else {
+                        PublicAssistantText.sanitize(result.response).trim()
+                    }
+                    if (result.modelRequestFailed || result.status in setOf("error", "cancelled")) {
+                        showTerminalState(
+                            WakeWordUiState(
+                                phase = WakeWordPhase.ERROR,
+                                stableText = outcome.text,
+                                failure = WakeWordFailure.REQUEST_FAILED,
+                                detailText = getString(R.string.wake_word_command_failed)
+                            ),
+                            wakeSettings,
+                            cue = WakeCue.ERROR,
+                            holdMs = 1_600L
+                        )
+                        return
+                    }
+                    val completed = WakeWordUiState(
+                        phase = WakeWordPhase.COMPLETED,
+                        stableText = outcome.text,
+                        detailText = reply.take(240).ifBlank { null }
+                    )
+                    feedbackPresenter.update(completed)
+                    updateNotification(completed, wakeSettings.captionsEnabled)
+                    if (reply.isNotBlank()) {
+                        runCatching { speakReply(this@WakeWordService, voiceSettings, reply) }
+                        delay(500L)
+                    }
+                    delay(1_000L)
+                    feedbackPresenter.hide()
+                    updateNotification(R.string.wake_word_listening)
+                    return
+                }
+                is WakeCommandOutcome.Cancelled -> {
+                    val cancelled = WakeWordUiState(phase = WakeWordPhase.CANCELLED)
+                    feedbackPresenter.update(cancelled)
+                    updateNotification(cancelled, wakeSettings.captionsEnabled)
+                    if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.CANCEL)
+                    if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.CANCEL)
+                    delay(700L)
+                    feedbackPresenter.hide()
+                    updateNotification(R.string.wake_word_listening)
+                    return
+                }
+                is WakeCommandOutcome.Timeout -> {
+                    attempt += 1
+                    val timedOut = WakeWordUiState(
+                        phase = WakeWordPhase.ERROR,
+                        failure = WakeWordFailure.NO_SPEECH,
+                        detailText = getString(R.string.wake_word_error_no_speech)
+                    )
+                    feedbackPresenter.update(timedOut)
+                    updateNotification(timedOut, wakeSettings.captionsEnabled)
+                    if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.ERROR)
+                    if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.ERROR)
+                    if (attempt >= 2) {
+                        delay(1_500L)
+                        feedbackPresenter.hide()
+                        updateNotification(R.string.wake_word_listening)
+                        return
+                    }
+                    // Auto-listen once more without asking for the wake word again.
+                    delay(600L)
+                    updateNotification(getString(R.string.wake_word_capturing))
+                }
+                is WakeCommandOutcome.Failed -> {
+                    val failed = WakeWordUiState(
+                        phase = WakeWordPhase.ERROR,
+                        failure = outcome.failure,
+                        detailText = getString(
+                            if (outcome.failure == WakeWordFailure.RECOGNIZER_UNAVAILABLE) {
+                                R.string.wake_word_speech_missing
+                            } else {
+                                R.string.wake_word_command_failed
+                            }
+                        )
+                    )
+                    showTerminalState(failed, wakeSettings, cue = WakeCue.ERROR, holdMs = 1_600L)
+                    return
+                }
+            }
+        }
+    }
+
+    private suspend fun showTerminalState(
+        state: WakeWordUiState,
+        wakeSettings: WakeWordSettings,
+        cue: WakeCue,
+        holdMs: Long
+    ) {
+        feedbackPresenter.show(state, NoopWakeWordActions, wakeSettings)
+        updateNotification(state, wakeSettings.captionsEnabled)
+        if (wakeSettings.soundFeedback) cuePlayer.play(cue)
+        if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, cue)
+        delay(holdMs)
+        feedbackPresenter.hide()
+        updateNotification(R.string.wake_word_listening)
     }
 
     private suspend fun runCommand(command: String): AgentRuntime.RuntimeTurnOutcome? {
@@ -354,20 +494,6 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun vibrate() {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Vibrator::class.java)
-        }
-        runCatching {
-            vibrator?.vibrate(
-                VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE)
-            )
-        }
-    }
-
     private fun startForegroundCompat(value: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, value, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -377,6 +503,10 @@ class WakeWordService : Service() {
     }
 
     private fun notification(textRes: Int): Notification {
+        return notification(getString(textRes))
+    }
+
+    private fun notification(content: CharSequence): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -395,7 +525,7 @@ class WakeWordService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_live_mic)
             .setContentTitle(getString(R.string.wake_word_active))
-            .setContentText(getString(textRes))
+            .setContentText(content)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -404,7 +534,20 @@ class WakeWordService : Service() {
     }
 
     private fun updateNotification(textRes: Int) {
-        notifications.notify(NOTIFICATION_ID, notification(textRes))
+        runCatching { notifications.notify(NOTIFICATION_ID, notification(textRes)) }
+    }
+
+    private fun updateNotification(content: CharSequence) {
+        runCatching { notifications.notify(NOTIFICATION_ID, notification(content)) }
+    }
+
+    private fun updateNotification(state: WakeWordUiState, captionsEnabled: Boolean = true) {
+        val content = if (captionsEnabled) {
+            wakeWordNotificationBody(this, state).replace('\n', ' ')
+        } else {
+            wakeWordPhaseTitle(this, state)
+        }
+        runCatching { notifications.notify(NOTIFICATION_ID, notification(content)) }
     }
 
     private fun showErrorAndStop() {
@@ -425,6 +568,8 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         stopping = true
         running.value = false
+        if (::feedbackPresenter.isInitialized) feedbackPresenter.shutdown()
+        if (::cuePlayer.isInitialized) cuePlayer.shutdown()
         loop?.cancel()
         loop = null
         scope.cancel()

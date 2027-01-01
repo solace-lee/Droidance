@@ -5,10 +5,14 @@ package com.droidance.ui.screens
 
 import android.Manifest
 import android.app.role.RoleManager
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +50,8 @@ import com.droidance.voice.LocalModel
 import com.droidance.voice.VoiceSettings
 import com.droidance.voice.WakeWordIssue
 import com.droidance.voice.WakeWordModelFiles
+import com.droidance.voice.WakeWordFeedbackPreview
+import com.droidance.voice.WakeSendMode
 import com.droidance.voice.WakeWordService
 import com.droidance.voice.WakeWordSettings
 import com.droidance.voice.WakeWordSettingsStore
@@ -65,12 +72,34 @@ internal fun WakeWordSettingsSection() {
     var issue by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var pendingEnable by remember { mutableStateOf(false) }
+    var soundFeedback by remember { mutableStateOf(initial.soundFeedback) }
+    var hapticFeedback by remember { mutableStateOf(initial.hapticFeedback) }
+    var captionsEnabled by remember { mutableStateOf(initial.captionsEnabled) }
+    var sendMode by remember { mutableStateOf(initial.sendMode) }
+    var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(app)) }
     val running by WakeWordService.running
 
     fun hasPermission() = ContextCompat.checkSelfPermission(
         app,
         Manifest.permission.RECORD_AUDIO
     ) == PackageManager.PERMISSION_GRANTED
+
+    fun saveFeedbackPreferences() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val saved = WakeWordSettingsStore.read(app)
+                WakeWordSettingsStore.save(
+                    app,
+                    saved.copy(
+                        soundFeedback = soundFeedback,
+                        hapticFeedback = hapticFeedback,
+                        captionsEnabled = captionsEnabled,
+                        sendMode = sendMode
+                    )
+                )
+            }
+        }
+    }
 
     fun applyAndStart() {
         if (busy) return
@@ -86,7 +115,11 @@ internal fun WakeWordSettingsSection() {
                         WakeWordSettings(
                             enabled = true,
                             phrase = nextPhrase,
-                            sensitivity = sensitivity
+                            sensitivity = sensitivity,
+                            soundFeedback = soundFeedback,
+                            hapticFeedback = hapticFeedback,
+                            captionsEnabled = captionsEnabled,
+                            sendMode = sendMode
                         )
                     )
                 }
@@ -142,10 +175,27 @@ internal fun WakeWordSettingsSection() {
             assistantRole = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
         }
     }
+    val overlayPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        overlayAllowed = Settings.canDrawOverlays(app)
+    }
+    fun requestOverlayPermission() {
+        val packageUri = Uri.parse("package:${app.packageName}")
+        val overlayIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri)
+        runCatching { overlayPermission.launch(overlayIntent) }.onFailure {
+            runCatching {
+                overlayPermission.launch(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+                )
+            }
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             assistantRole = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
         }
+        overlayAllowed = Settings.canDrawOverlays(app)
     }
 
     Text(
@@ -249,6 +299,116 @@ internal fun WakeWordSettingsSection() {
                         Text(stringResource(R.string.wake_word_stop))
                     }
                 }
+            }
+        }
+        SettingsInsetDivider()
+        Text(
+            stringResource(R.string.wake_word_feedback_title),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp)
+        )
+        SettingsSwitchItem(
+            title = stringResource(R.string.wake_word_feedback_sound),
+            subtitle = stringResource(R.string.wake_word_feedback_sound_detail),
+            checked = soundFeedback,
+            onToggle = {
+                soundFeedback = !soundFeedback
+                saveFeedbackPreferences()
+            }
+        )
+        SettingsInsetDivider()
+        SettingsSwitchItem(
+            title = stringResource(R.string.wake_word_feedback_vibrate),
+            subtitle = stringResource(R.string.wake_word_feedback_vibrate_detail),
+            checked = hapticFeedback,
+            onToggle = {
+                hapticFeedback = !hapticFeedback
+                saveFeedbackPreferences()
+            }
+        )
+        SettingsInsetDivider()
+        SettingsSwitchItem(
+            title = stringResource(R.string.wake_word_feedback_captions),
+            subtitle = stringResource(R.string.wake_word_feedback_captions_detail),
+            checked = captionsEnabled,
+            onToggle = {
+                captionsEnabled = !captionsEnabled
+                saveFeedbackPreferences()
+            }
+        )
+        if (captionsEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    stringResource(
+                        if (overlayAllowed) R.string.wake_word_overlay_permission_granted
+                        else R.string.wake_word_overlay_permission_missing
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (overlayAllowed) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!overlayAllowed) {
+                    TextButton(onClick = ::requestOverlayPermission) {
+                        Text(stringResource(R.string.wake_word_overlay_permission_grant))
+                    }
+                }
+            }
+        }
+        SettingsInsetDivider()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                stringResource(R.string.wake_word_send_mode),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Text(
+                stringResource(R.string.wake_word_send_mode_detail),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            WakeSendMode.entries.forEach { option ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        sendMode = option
+                        saveFeedbackPreferences()
+                    }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RadioButton(
+                        selected = sendMode == option,
+                        onClick = {
+                            sendMode = option
+                            saveFeedbackPreferences()
+                        }
+                    )
+                    Text(
+                        stringResource(
+                            when (option) {
+                                WakeSendMode.AUTO -> R.string.wake_word_send_auto
+                                WakeSendMode.CONFIRM -> R.string.wake_word_send_confirm
+                                WakeSendMode.MANUAL -> R.string.wake_word_send_manual
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(
+                onClick = { WakeWordFeedbackPreview.play(app) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(R.string.wake_word_test_feedback))
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
