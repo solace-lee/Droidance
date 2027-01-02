@@ -13,10 +13,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import androidx.compose.runtime.mutableStateOf
@@ -31,41 +29,54 @@ import com.droidance.core.agent.TurnRequest
 import com.droidance.core.agent.device.ExecutionSpace
 import com.droidance.core.agent.device.ExecutionSpaceRequestPolicy
 import com.droidance.core.model.llm.ModelStreamPlan
-import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.KeywordSpotter
-import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
-import com.k2fsa.sherpa.onnx.OnlineModelConfig
-import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
-import java.io.File
+import dagger.hilt.android.AndroidEntryPoint
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import javax.inject.Inject
 
 /**
- * Low-power foreground keyword listener. The bundled model runs fully offline and
- * releases the microphone whenever a wake word is detected or another voice session starts.
+ * Low-power foreground keyword listener. The bundled model runs fully offline and releases the
+ * microphone whenever a wake word is detected, during calibration, or when another voice session
+ * starts. Supports multiple wake phrases, continuous follow-ups, voice task interruption, and
+ * guided wake-phrase calibration.
  */
+@AndroidEntryPoint
 class WakeWordService : Service() {
     companion object {
         const val ACTION_START = "com.droidance.wakeword.START"
         const val ACTION_RELOAD = "com.droidance.wakeword.RELOAD"
         const val ACTION_STOP = "com.droidance.wakeword.STOP"
+        const val ACTION_INTERRUPT = "com.droidance.wakeword.INTERRUPT"
+        const val ACTION_CALIBRATE_START = "com.droidance.wakeword.CALIBRATE_START"
+        const val ACTION_CALIBRATE_STOP = "com.droidance.wakeword.CALIBRATE_STOP"
+        const val EXTRA_CALIBRATION_PHRASE = "calibration_phrase"
+        const val EXTRA_CALIBRATION_SENSITIVITY = "calibration_sensitivity"
         private const val CHANNEL = "wake_word"
         private const val NOTIFICATION_ID = 8041
-        private const val SAMPLE_RATE = 16_000
         private const val TAG = "WakeWordService"
+        private const val MAX_CONTINUOUS_TURNS = 8
+        private const val CALIBRATION_TRIALS = 5
+        private const val CALIBRATION_TRIAL_TIMEOUT_MS = 4_500L
+        private const val CALIBRATION_QUIET_MS = 4_000L
 
         val running = mutableStateOf(false)
+        val calibration = MutableStateFlow<WakeCalibrationState?>(null)
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(
@@ -88,15 +99,48 @@ class WakeWordService : Service() {
             running.value = false
             context.stopService(Intent(context, WakeWordService::class.java))
         }
+
+        fun startCalibration(context: Context, phrase: String, sensitivity: Float) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, WakeWordService::class.java).apply {
+                    action = ACTION_CALIBRATE_START
+                    putExtra(EXTRA_CALIBRATION_PHRASE, phrase)
+                    putExtra(EXTRA_CALIBRATION_SENSITIVITY, sensitivity)
+                }
+            )
+        }
+
+        fun stopCalibration(context: Context) {
+            context.startService(
+                Intent(context, WakeWordService::class.java).setAction(ACTION_CALIBRATE_STOP)
+            )
+        }
+    }
+
+    private sealed interface WakeCommandResult {
+        data class Finished(val outcome: AgentRuntime.RuntimeTurnOutcome?) : WakeCommandResult
+        data object Interrupted : WakeCommandResult
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Inject lateinit var localCommandHandler: LocalVoiceCommandHandler
     private val client get() = (application as DroidanceApp).runtimeProcessClient
     private val notifications get() = getSystemService(NotificationManager::class.java)
     private var loop: Job? = null
+    private var calibrationJob: Job? = null
     private var stopping = false
+    private var calibrating = false
+    private var resumeWakeAfterCalibration = false
+    @Volatile private var activeCommandJob: Job? = null
+    @Volatile private var activeCommandInterrupted = false
     private lateinit var cuePlayer: WakeWordCuePlayer
     private lateinit var feedbackPresenter: WakeWordFeedbackPresenter
+    private val stopTaskActions = object : WakeWordActions by NoopWakeWordActions {
+        override fun stopTask() {
+            scope.launch(Dispatchers.IO) { requestActiveCommandStop("overlay_stop") }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,13 +162,23 @@ class WakeWordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (action == ACTION_STOP || stopping) {
-            if (::feedbackPresenter.isInitialized) feedbackPresenter.hide()
-            disableSettings()
-            running.value = false
-            stopSelf()
+        if (action == ACTION_CALIBRATE_START) {
+            startCalibrationWork(intent)
             return START_NOT_STICKY
         }
+        if (action == ACTION_CALIBRATE_STOP) {
+            stopCalibrationWork()
+            return START_NOT_STICKY
+        }
+        if (action == ACTION_INTERRUPT) {
+            scope.launch(Dispatchers.IO) { requestActiveCommandStop("notification_stop") }
+            return START_NOT_STICKY
+        }
+        if (action == ACTION_STOP || stopping) {
+            requestStopEverything()
+            return START_NOT_STICKY
+        }
+        if (calibrating) return START_NOT_STICKY
         val settings = WakeWordSettingsStore.read(this)
         if (!settings.enabled) {
             stopSelf()
@@ -149,32 +203,44 @@ class WakeWordService : Service() {
         val restart = action == ACTION_RELOAD || previous?.isActive == true
         if (restart && previous != null) previous.cancel()
         if (!restart || previous == null || !previous.isActive) {
-            loop = scope.launch {
-                previous?.cancelAndJoin()
-                try {
-                    runLoop()
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (error: Exception) {
-                    Log.w(TAG, "Wake word listener failed", error)
-                    disableSettings()
-                    updateNotification(R.string.wake_word_model_error)
-                    running.value = false
-                    delay(2_000)
-                    stopSelf()
-                }
-            }
+            startWakeLoop(previous)
         }
         return START_NOT_STICKY
+    }
+
+    private fun startWakeLoop(previous: Job?) {
+        loop = scope.launch {
+            previous?.cancelAndJoin()
+            try {
+                runLoop()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(TAG, "Wake word listener failed", error)
+                calibrating = false
+                disableSettings()
+                updateNotification(R.string.wake_word_model_error)
+                running.value = false
+                delay(2_000)
+                stopSelf()
+            }
+        }
     }
 
     private suspend fun runLoop() = withContext(Dispatchers.IO) {
         var settings = WakeWordSettingsStore.read(this@WakeWordService)
         if (!settings.enabled) return@withContext
         WakeWordModelFiles.prepare(this@WakeWordService)
-        val keywordsFile = WakeWordModelFiles.writeKeywords(this@WakeWordService, settings.phrase)
-        val spotter = openSpotter(settings, keywordsFile)
-        Log.i(TAG, "Wake word model initialized")
+        val keywordsFile = WakeWordModelFiles.writeKeywords(
+            this@WakeWordService,
+            settings.allPhrases
+        )
+        val spotter = openWakeWordSpotter(
+            this@WakeWordService,
+            settings.threshold,
+            keywordsFile
+        )
+        Log.i(TAG, "Wake word model initialized with ${settings.allPhrases.size} phrase(s)")
         try {
             while (currentCoroutineContext().isActive) {
                 settings = WakeWordSettingsStore.read(this@WakeWordService)
@@ -185,21 +251,12 @@ class WakeWordService : Service() {
                     continue
                 }
                 updateNotification(R.string.wake_word_listening)
-                val detected = listenForWake(spotter) {
+                val matched = listenForKeyword(this@WakeWordService, spotter) {
                     !LiveService.running.value && WakeWordSettingsStore.read(this@WakeWordService).enabled
                 }
-                if (!detected) continue
-
-                try {
-                    handleWake()
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (error: Exception) {
-                    Log.w(TAG, "Wake command session failed", error)
-                    feedbackPresenter.hide()
-                    updateNotification(R.string.wake_word_command_failed)
-                    delay(1_200L)
-                }
+                if (matched.isNullOrBlank()) continue
+                Log.i(TAG, "Wake phrase detected: $matched")
+                handleWake()
             }
         } finally {
             spotter.release()
@@ -232,15 +289,29 @@ class WakeWordService : Service() {
         updateNotification(listeningPrompt, wakeSettings.captionsEnabled)
         if (wakeCueMs > 0L) delay(wakeCueMs + 70L)
 
+        val conversationId = UUID.randomUUID().toString()
         var attempt = 0
-        while (attempt < 2) {
+        var followUp = false
+        var continuousTurns = 0
+        while (true) {
             wakeSettings = WakeWordSettingsStore.read(this)
+            if (!wakeSettings.enabled) {
+                finishWakeSession()
+                running.value = false
+                stopSelf()
+                return
+            }
+            if (followUp && LiveService.running.value) {
+                finishWakeSession()
+                return
+            }
             updateNotification(getString(R.string.wake_word_capturing))
             var sessionPresented = false
             val outcome = runWakeCommandSession(
                 context = this,
                 voiceSettings = voiceSettings,
-                wakeSettings = wakeSettings
+                wakeSettings = wakeSettings,
+                continuous = followUp
             ) { state, actions ->
                 if (!sessionPresented) {
                     feedbackPresenter.show(state, actions, wakeSettings)
@@ -253,20 +324,22 @@ class WakeWordService : Service() {
 
             when (outcome) {
                 is WakeCommandOutcome.Submitted -> {
+                    activeCommandInterrupted = false
                     val processing = WakeWordUiState(
                         phase = WakeWordPhase.PROCESSING,
                         stableText = outcome.text
                     )
-                    feedbackPresenter.update(processing)
+                    feedbackPresenter.show(processing, stopTaskActions, wakeSettings)
                     updateNotification(processing, wakeSettings.captionsEnabled)
                     if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.SEND)
                     if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.SEND)
 
-                    val result = runCatching { runCommand(outcome.text) }
-                        .onFailure { error ->
-                            if (error is CancellationException) throw error
-                        }
-                        .getOrNull()
+                    val execution = executeWakeCommand(outcome.text, wakeSettings, conversationId)
+                    if (execution is WakeCommandResult.Interrupted) {
+                        showStoppedState(wakeSettings)
+                        return
+                    }
+                    val result = (execution as WakeCommandResult.Finished).outcome
                     if (result == null) {
                         showTerminalState(
                             WakeWordUiState(
@@ -311,23 +384,37 @@ class WakeWordService : Service() {
                         runCatching { speakReply(this@WakeWordService, voiceSettings, reply) }
                         delay(500L)
                     }
+
+                    val latest = WakeWordSettingsStore.read(this)
+                    if (latest.enabled && latest.continuousConversation &&
+                        continuousTurns < MAX_CONTINUOUS_TURNS && !LiveService.running.value
+                    ) {
+                        continuousTurns += 1
+                        followUp = true
+                        continue
+                    }
                     delay(1_000L)
-                    feedbackPresenter.hide()
-                    updateNotification(R.string.wake_word_listening)
+                    finishWakeSession()
                     return
                 }
                 is WakeCommandOutcome.Cancelled -> {
-                    val cancelled = WakeWordUiState(phase = WakeWordPhase.CANCELLED)
+                    val cancelled = WakeWordUiState(
+                        phase = WakeWordPhase.CANCELLED,
+                        detailText = if (followUp) getString(R.string.wake_word_continuous_ended) else null
+                    )
                     feedbackPresenter.update(cancelled)
                     updateNotification(cancelled, wakeSettings.captionsEnabled)
                     if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.CANCEL)
                     if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.CANCEL)
-                    delay(700L)
-                    feedbackPresenter.hide()
-                    updateNotification(R.string.wake_word_listening)
+                    delay(if (followUp) 450L else 700L)
+                    finishWakeSession()
                     return
                 }
                 is WakeCommandOutcome.Timeout -> {
+                    if (followUp) {
+                        finishWakeSession()
+                        return
+                    }
                     attempt += 1
                     val timedOut = WakeWordUiState(
                         phase = WakeWordPhase.ERROR,
@@ -340,8 +427,7 @@ class WakeWordService : Service() {
                     if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.ERROR)
                     if (attempt >= 2) {
                         delay(1_500L)
-                        feedbackPresenter.hide()
-                        updateNotification(R.string.wake_word_listening)
+                        finishWakeSession()
                         return
                     }
                     // Auto-listen once more without asking for the wake word again.
@@ -367,6 +453,69 @@ class WakeWordService : Service() {
         }
     }
 
+    private suspend fun executeWakeCommand(
+        command: String,
+        wakeSettings: WakeWordSettings,
+        conversationId: String
+    ): WakeCommandResult = coroutineScope {
+        if (activeCommandInterrupted) return@coroutineScope WakeCommandResult.Interrupted
+        val done = AtomicBoolean(false)
+        val interrupted = AtomicBoolean(false)
+        val commandJob = async(Dispatchers.IO) {
+            runCatching { runCommand(command, conversationId) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+        }
+        activeCommandJob = commandJob
+        val interruptJob = launch(Dispatchers.IO) {
+            val spotter = runCatching {
+                val keywords = WakeWordModelFiles.writeInterruptKeywords(this@WakeWordService)
+                val threshold = (wakeSettings.threshold - 0.05f).coerceIn(0.10f, 0.40f)
+                openWakeWordSpotter(this@WakeWordService, threshold, keywords)
+            }.getOrNull() ?: return@launch
+            try {
+                while (!done.get() && commandJob.isActive && !LiveService.running.value) {
+                    val detected = runCatching {
+                        listenForKeyword(this@WakeWordService, spotter) {
+                            !done.get() && commandJob.isActive && !LiveService.running.value
+                        }
+                    }.getOrNull()
+                    if (detected != null && !done.get()) {
+                        interrupted.set(true)
+                        requestActiveCommandStop("voice_interrupt")
+                        break
+                    }
+                }
+            } finally {
+                spotter.release()
+            }
+        }
+        val result = try {
+            commandJob.await()
+        } catch (cancel: CancellationException) {
+            if (interrupted.get() || activeCommandInterrupted) null else throw cancel
+        } finally {
+            done.set(true)
+            if (activeCommandJob === commandJob) activeCommandJob = null
+            interruptJob.cancelAndJoin()
+        }
+        if (interrupted.get() || activeCommandInterrupted) WakeCommandResult.Interrupted
+        else WakeCommandResult.Finished(result)
+    }
+
+    private fun requestActiveCommandStop(origin: String) {
+        activeCommandInterrupted = true
+        runCatching {
+            client.command("emergencyStop", Bundle().apply { putString("origin", origin) })
+        }
+        activeCommandJob?.cancel()
+    }
+
+    private suspend fun finishWakeSession() {
+        feedbackPresenter.hide()
+        updateNotification(R.string.wake_word_listening)
+    }
+
     private suspend fun showTerminalState(
         state: WakeWordUiState,
         wakeSettings: WakeWordSettings,
@@ -378,11 +527,47 @@ class WakeWordService : Service() {
         if (wakeSettings.soundFeedback) cuePlayer.play(cue)
         if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, cue)
         delay(holdMs)
-        feedbackPresenter.hide()
-        updateNotification(R.string.wake_word_listening)
+        finishWakeSession()
     }
 
-    private suspend fun runCommand(command: String): AgentRuntime.RuntimeTurnOutcome? {
+    private suspend fun showStoppedState(wakeSettings: WakeWordSettings) {
+        val state = WakeWordUiState(
+            phase = WakeWordPhase.CANCELLED,
+            detailText = getString(R.string.wake_word_task_stopped)
+        )
+        feedbackPresenter.show(state, NoopWakeWordActions, wakeSettings)
+        updateNotification(state, wakeSettings.captionsEnabled)
+        if (wakeSettings.soundFeedback) cuePlayer.play(WakeCue.CANCEL)
+        if (wakeSettings.hapticFeedback) WakeWordHaptics.vibrate(this, WakeCue.CANCEL)
+        delay(900L)
+        finishWakeSession()
+    }
+
+    private suspend fun runCommand(
+        command: String,
+        conversationId: String
+    ): AgentRuntime.RuntimeTurnOutcome? {
+        val local = runCatching { localCommandHandler.handle(command) }.getOrNull()
+        if (local != null) {
+            val followUp = local.followUpPrompt
+            if (followUp != null) {
+                runAgentCommand(followUp, conversationId)?.let { outcome ->
+                    return outcome
+                }
+            }
+            return AgentRuntime.RuntimeTurnOutcome(
+                response = local.reply,
+                status = "direct_reply",
+                completion = null
+            )
+        }
+        return runAgentCommand(command, conversationId)
+    }
+
+    private suspend fun runAgentCommand(
+        command: String,
+        conversationId: String
+    ): AgentRuntime.RuntimeTurnOutcome? {
         val providers = voiceProviders(this)
         val config = providers.getDefaultConfig() ?: return null
         val model = providers.getCurrentModel(config).takeIf(String::isNotBlank) ?: return null
@@ -399,7 +584,7 @@ class WakeWordService : Service() {
             speakReply = false
         )
         return client.conversation(
-            conversationId = UUID.randomUUID().toString(),
+            conversationId = conversationId,
             request = request,
             stream = {},
             started = {}
@@ -416,82 +601,196 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun openSpotter(settings: WakeWordSettings, keywordsFile: File): KeywordSpotter {
-        val model = OnlineModelConfig(
-            transducer = OnlineTransducerModelConfig(
-                encoder = WakeWordModelFiles.file(this, WakeWordModelFiles.ENCODER).absolutePath,
-                decoder = WakeWordModelFiles.file(this, WakeWordModelFiles.DECODER).absolutePath,
-                joiner = WakeWordModelFiles.file(this, WakeWordModelFiles.JOINER).absolutePath
-            ),
-            tokens = WakeWordModelFiles.file(this, WakeWordModelFiles.TOKENS).absolutePath,
-            numThreads = 1,
-            provider = "cpu",
-            modelType = "zipformer2"
+    private fun startCalibrationWork(intent: Intent) {
+        if (calibrating) return
+        val phrase = intent.getStringExtra(EXTRA_CALIBRATION_PHRASE)
+            ?.let(WakeWordSettings::normalizePhrase)
+            .orEmpty()
+        val sensitivity = intent.getFloatExtra(
+            EXTRA_CALIBRATION_SENSITIVITY,
+            WakeWordSettings.DEFAULT_SENSITIVITY
+        ).coerceIn(WakeWordSettings.MIN_SENSITIVITY, WakeWordSettings.MAX_SENSITIVITY)
+        if (phrase.isBlank()) return
+        val foreground = runCatching {
+            startForegroundCompat(notification(R.string.wake_word_calibrating))
+        }
+        if (foreground.isFailure) {
+            calibration.value = WakeCalibrationState(
+                active = false,
+                phase = WakeCalibrationPhase.ERROR,
+                phrase = phrase,
+                sensitivity = sensitivity,
+                errorMessage = "foreground"
+            )
+            stopSelf()
+            return
+        }
+        resumeWakeAfterCalibration = WakeWordSettingsStore.read(this).enabled
+        calibrating = true
+        val previousLoop = loop
+        loop = null
+        previousLoop?.cancel()
+        calibration.value = WakeCalibrationState(
+            active = true,
+            phase = WakeCalibrationPhase.PREPARING,
+            phrase = phrase,
+            sensitivity = sensitivity,
+            totalTrials = CALIBRATION_TRIALS
         )
-        val config = KeywordSpotterConfig(
-            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
-            modelConfig = model,
-            maxActivePaths = 4,
-            keywordsFile = keywordsFile.absolutePath,
-            keywordsScore = 1.5f,
-            keywordsThreshold = settings.threshold,
-            numTrailingBlanks = 1
-        )
-        return KeywordSpotter(config = config)
+        calibrationJob = scope.launch {
+            try {
+                previousLoop?.cancelAndJoin()
+                runCalibration(phrase, sensitivity)
+            } catch (cancel: CancellationException) {
+                calibration.value = calibration.value?.copy(
+                    active = false,
+                    phase = WakeCalibrationPhase.CANCELLED
+                )
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(TAG, "Wake calibration failed", error)
+                calibration.value = WakeCalibrationState(
+                    active = false,
+                    phase = WakeCalibrationPhase.ERROR,
+                    phrase = phrase,
+                    sensitivity = sensitivity,
+                    totalTrials = CALIBRATION_TRIALS,
+                    errorMessage = error.message
+                )
+            } finally {
+                completeCalibrationSession()
+            }
+        }
     }
 
-    private suspend fun listenForWake(
-        spotter: KeywordSpotter,
-        shouldContinue: () -> Boolean
-    ): Boolean = withContext(Dispatchers.IO) {
-        check(
-            ContextCompat.checkSelfPermission(
-                this@WakeWordService,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        ) { "Microphone permission is missing" }
-        val minimum = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
+    private fun stopCalibrationWork() {
+        if (!calibrating) return
+        calibration.value = calibration.value?.copy(
+            active = false,
+            phase = WakeCalibrationPhase.CANCELLED
         )
-        check(minimum > 0) { "Wake word audio buffer unavailable" }
-        val chunkBytes = SAMPLE_RATE / 10 * 2
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minimum, chunkBytes * 4)
-        )
-        val stream = spotter.createStream()
+        calibrationJob?.cancel()
+    }
+
+    private suspend fun runCalibration(phrase: String, sensitivity: Float) {
+        WakeWordModelFiles.prepare(this)
+        val keywords = WakeWordModelFiles.writeCalibrationKeywords(this, phrase)
+        val threshold = (0.40f - sensitivity * 0.30f).coerceIn(0.10f, 0.40f)
+        val spotter = openWakeWordSpotter(this, threshold, keywords)
+        val cueEnabled = WakeWordSettingsStore.read(this).soundFeedback
         try {
-            check(record.state == AudioRecord.STATE_INITIALIZED) { "Wake word microphone unavailable" }
-            record.startRecording()
-            check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                "Wake word microphone did not start"
-            }
-            val buffer = ShortArray(SAMPLE_RATE / 10)
-            while (currentCoroutineContext().isActive) {
-                if (!shouldContinue()) return@withContext false
-                val count = record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
-                check(count > 0) { "Wake word microphone read failed" }
-                val samples = FloatArray(count) { buffer[it] / 32768f }
-                stream.acceptWaveform(samples, SAMPLE_RATE)
-                while (spotter.isReady(stream)) {
-                    spotter.decode(stream)
-                    if (spotter.getResult(stream).keyword.isNotBlank()) {
-                        spotter.reset(stream)
-                        return@withContext true
-                    }
+            var hits = 0
+            var misses = 0
+            var falseWakes = 0
+            for (trial in 1..CALIBRATION_TRIALS) {
+                calibration.value = WakeCalibrationState(
+                    active = true,
+                    phase = WakeCalibrationPhase.PROMPT,
+                    phrase = phrase,
+                    sensitivity = sensitivity,
+                    trial = trial,
+                    totalTrials = CALIBRATION_TRIALS,
+                    hits = hits,
+                    misses = misses
+                )
+                val cueMs = if (cueEnabled) cuePlayer.play(WakeCue.SEND) else 0L
+                delay(maxOf(450L, cueMs + 120L))
+                calibration.value = calibration.value?.copy(phase = WakeCalibrationPhase.LISTENING)
+                val detected = withTimeoutOrNull(CALIBRATION_TRIAL_TIMEOUT_MS) {
+                    listenForKeyword(this@WakeWordService, spotter) { calibrating }
                 }
+                if (detected != null) hits += 1 else misses += 1
+                calibration.value = WakeCalibrationState(
+                    active = true,
+                    phase = WakeCalibrationPhase.PROMPT,
+                    phrase = phrase,
+                    sensitivity = sensitivity,
+                    trial = trial,
+                    totalTrials = CALIBRATION_TRIALS,
+                    hits = hits,
+                    misses = misses,
+                    lastDetected = detected != null
+                )
+                delay(550L)
             }
-            false
+            delay(400L)
+            calibration.value = WakeCalibrationState(
+                active = true,
+                phase = WakeCalibrationPhase.QUIET,
+                phrase = phrase,
+                sensitivity = sensitivity,
+                trial = CALIBRATION_TRIALS,
+                totalTrials = CALIBRATION_TRIALS,
+                hits = hits,
+                misses = misses
+            )
+            delay(500L)
+            val falseDetection = withTimeoutOrNull(CALIBRATION_QUIET_MS) {
+                listenForKeyword(this@WakeWordService, spotter) { calibrating }
+            }
+            if (falseDetection != null) falseWakes = 1
+            val (recommended, advice) = wakeCalibrationAdvice(
+                sensitivity = sensitivity,
+                hits = hits,
+                misses = misses,
+                falseWakes = falseWakes
+            )
+            calibration.value = WakeCalibrationState(
+                active = false,
+                phase = WakeCalibrationPhase.FINISHED,
+                phrase = phrase,
+                sensitivity = sensitivity,
+                trial = CALIBRATION_TRIALS,
+                totalTrials = CALIBRATION_TRIALS,
+                hits = hits,
+                misses = misses,
+                falseWakes = falseWakes,
+                recommendedSensitivity = recommended,
+                advice = advice
+            )
         } finally {
-            runCatching { stream.release() }
-            runCatching { record.stop() }
-            runCatching { record.release() }
+            spotter.release()
         }
+    }
+
+    private fun completeCalibrationSession() {
+        if (!calibrating) return
+        calibrating = false
+        calibrationJob = null
+        if (stopping) return
+        val resume = resumeWakeAfterCalibration && WakeWordSettingsStore.read(this).enabled
+        if (resume) {
+            val foreground = runCatching {
+                startForegroundCompat(notification(R.string.wake_word_listening))
+            }
+            if (foreground.isSuccess) {
+                running.value = true
+                updateNotification(R.string.wake_word_listening)
+                startWakeLoop(null)
+            } else {
+                running.value = false
+                stopSelf()
+            }
+        } else {
+            running.value = false
+            stopSelf()
+        }
+    }
+
+    private fun requestStopEverything() {
+        if (::feedbackPresenter.isInitialized) feedbackPresenter.hide()
+        if (calibrating) {
+            calibrating = false
+            calibrationJob?.cancel()
+            calibrationJob = null
+            calibration.value = calibration.value?.copy(
+                active = false,
+                phase = WakeCalibrationPhase.CANCELLED
+            )
+        }
+        disableSettings()
+        running.value = false
+        stopSelf()
     }
 
     private fun startForegroundCompat(value: Notification) {
@@ -502,11 +801,13 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun notification(textRes: Int): Notification {
-        return notification(getString(textRes))
-    }
+    private fun notification(textRes: Int): Notification =
+        notification(getString(textRes), showInterruptAction = false)
 
-    private fun notification(content: CharSequence): Notification {
+    private fun notification(
+        content: CharSequence,
+        showInterruptAction: Boolean = false
+    ): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -522,15 +823,33 @@ class WakeWordService : Service() {
             Intent(this, WakeWordService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Builder(this, CHANNEL)
+        val interrupt = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, WakeWordService::class.java).setAction(ACTION_INTERRUPT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_live_mic)
             .setContentTitle(getString(R.string.wake_word_active))
             .setContentText(content)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, getString(R.string.wake_word_stop), stop).build())
-            .build()
+        if (showInterruptAction) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(R.string.wake_word_action_stop_task),
+                    interrupt
+                ).build()
+            )
+        } else {
+            builder.addAction(
+                Notification.Action.Builder(null, getString(R.string.wake_word_stop), stop).build()
+            )
+        }
+        return builder.build()
     }
 
     private fun updateNotification(textRes: Int) {
@@ -538,7 +857,7 @@ class WakeWordService : Service() {
     }
 
     private fun updateNotification(content: CharSequence) {
-        runCatching { notifications.notify(NOTIFICATION_ID, notification(content)) }
+        runCatching { notifications.notify(NOTIFICATION_ID, notification(content, false)) }
     }
 
     private fun updateNotification(state: WakeWordUiState, captionsEnabled: Boolean = true) {
@@ -547,7 +866,12 @@ class WakeWordService : Service() {
         } else {
             wakeWordPhaseTitle(this, state)
         }
-        runCatching { notifications.notify(NOTIFICATION_ID, notification(content)) }
+        runCatching {
+            notifications.notify(
+                NOTIFICATION_ID,
+                notification(content, showInterruptAction = state.phase == WakeWordPhase.PROCESSING)
+            )
+        }
     }
 
     private fun showErrorAndStop() {
@@ -568,9 +892,18 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         stopping = true
         running.value = false
+        if (calibrating) {
+            calibrating = false
+            calibrationJob?.cancel()
+            calibrationJob = null
+            calibration.value = calibration.value?.let {
+                if (it.active) it.copy(active = false, phase = WakeCalibrationPhase.CANCELLED) else it
+            }
+        }
         if (::feedbackPresenter.isInitialized) feedbackPresenter.shutdown()
         if (::cuePlayer.isInitialized) cuePlayer.shutdown()
         loop?.cancel()
+        calibrationJob?.cancel()
         loop = null
         scope.cancel()
         super.onDestroy()

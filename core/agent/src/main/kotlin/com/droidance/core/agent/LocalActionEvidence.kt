@@ -58,7 +58,8 @@ object LocalActionEvidence {
         val runtimeProgress: Boolean = false,
         val goalProgress: Boolean = false,
         val screenSemanticState: ScreenSemanticState? = null,
-        val visualFingerprint: Long? = null
+        val visualFingerprint: Long? = null,
+        val semanticVerification: String? = null
     ) {
         fun toEvidence(): ToolValidationEvidence = ToolValidationEvidence(
             progressState = progressState.name,
@@ -95,6 +96,7 @@ object LocalActionEvidence {
             if (!foregroundPackage.isNullOrBlank()) parts += "foreground=$foregroundPackage"
             if (!expectedPackage.isNullOrBlank()) parts += "target=$expectedPackage"
             if (noProgressCount > 0) parts += "noProgress=$noProgressCount"
+            semanticVerification?.takeIf(String::isNotBlank)?.let(parts::add)
             // route_key repeats foreground/page_key/goal_stage and visual_fingerprint is a local
             // comparison value; both stay in the structured evidence, not in the model-facing line.
             screenSemanticState?.let { state ->

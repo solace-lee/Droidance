@@ -58,8 +58,8 @@ android {
         targetSdk = 35
         resourceConfigurations += listOf("en", "zh")
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
-        versionCode = 31
-        versionName = "0.6.8"
+        versionCode = 33
+        versionName = "0.6.10"
 
         testInstrumentationRunner = providers.gradleProperty("droidanceTestRunner")
             .getOrElse("androidx.test.runner.AndroidJUnitRunner")
@@ -252,6 +252,7 @@ dependencies {
     // 协程
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.pinyin4j)
+    implementation(libs.mlkit.text.recognition.chinese)
 
     // Markdown 渲染
     implementation(libs.markdown.renderer.m3)

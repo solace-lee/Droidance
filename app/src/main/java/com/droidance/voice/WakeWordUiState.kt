@@ -33,7 +33,8 @@ data class WakeWordUiState(
     val speaking: Boolean = false,
     val failure: WakeWordFailure? = null,
     val detailText: String? = null,
-    val waitingForEdit: Boolean = false
+    val waitingForEdit: Boolean = false,
+    val continuous: Boolean = false
 ) {
     val hasText: Boolean get() = stableText.isNotBlank() || interimText.isNotBlank()
 
@@ -50,6 +51,7 @@ interface WakeWordActions {
     fun beginEdit()
     fun commitEdit(text: String)
     fun cancelEdit()
+    fun stopTask()
 }
 
 object NoopWakeWordActions : WakeWordActions {
@@ -59,6 +61,7 @@ object NoopWakeWordActions : WakeWordActions {
     override fun beginEdit() = Unit
     override fun commitEdit(text: String) = Unit
     override fun cancelEdit() = Unit
+    override fun stopTask() = Unit
 }
 
 internal fun wakeWordPhaseTitle(context: Context, state: WakeWordUiState): String =
@@ -76,7 +79,10 @@ internal fun wakeWordPhaseTitle(context: Context, state: WakeWordUiState): Strin
 internal fun wakeWordStatusLine(context: Context, state: WakeWordUiState): String? {
     return when (state.phase) {
         WakeWordPhase.LISTENING -> state.feedback?.let { wakeEditFeedbackText(context, it) }
-            ?: if (state.hasText) null else context.getString(R.string.wake_word_listening_hint)
+            ?: if (state.hasText) null else context.getString(
+                if (state.continuous) R.string.wake_word_continuous_hint
+                else R.string.wake_word_listening_hint
+            )
         WakeWordPhase.CONFIRMING -> when {
             state.waitingForEdit -> context.getString(R.string.wake_word_waiting_edit)
             state.countdownMs != null -> context.getString(

@@ -8,7 +8,7 @@
 
 **The Android Use Agent That Lives on Your Phone**
 
-Vision only · Runs in the background · No root · No computer
+Hybrid perception · Local OCR · Runs in the background · No root · No computer
 
 [简体中文](README.md) | English
 
@@ -34,7 +34,7 @@ Vision only · Runs in the background · No root · No computer
 
 **Droidance is an open-source AI agent that runs on your Android phone.** Describe a task in one sentence and it works like a person: it looks at the screen, decides the next step and acts, completing work inside your apps — comparing prices, preparing orders, looking things up, scheduling, organizing information and running scheduled tasks.
 
-Droidance **needs only a multimodal model API key**. It does not require root, a computer or an accessibility service. Tasks run in a **virtual space** on the phone, so you can keep chatting, watching videos or taking calls while it works on a separate, invisible display. It **understands the interface from screenshots** rather than the UI hierarchy or accessibility tree: if a person can read the screen, it can try to operate it.
+Droidance **needs only a multimodal model API key**. It does not require root, a computer or a mandatory accessibility service. Tasks run in a **virtual space** on the phone, so you can keep chatting, watching videos or taking calls while it works on a separate, invisible display. Screen perception is hybrid: when accessibility is enabled it prefers semantic nodes, supplements sparse pages with **on-device OCR**, and falls back to screenshots and the vision model.
 
 <table>
 <tr>
@@ -54,9 +54,9 @@ Tasks run in a separate virtual space instead of your main screen. Switch over a
 </td>
 <td width="33%" valign="top">
 
-### 👁️ Vision driven
+### 👁️ Hybrid perception
 
-No XML hierarchy dumps and no accessibility service. Custom-drawn controls and WebViews with incomplete accessibility trees are operated from the screen, as a person would.
+Accessibility, on-device OCR and visual fallback degrade automatically by page quality. Apps that expose little accessibility content can still be operated through screenshots.
 
 </td>
 </tr>
@@ -138,8 +138,18 @@ See [CONTRIBUTING](CONTRIBUTING.md) for development conventions and validation.
 - **Scheduled tasks**: one-time, daily, weekly and fixed-interval plans run automatically.
 - **Recoverable tasks**: continue a failed or interrupted task, retry its failed step, or skip that step while preserving the original task and checkpoint.
 - **Demonstration to skill**: demonstrate a workflow once to create a skill draft and a versioned app playbook; app upgrades mark the playbook for review or re-recording.
-- **Proactive triggers**: notification keyword rules and charger connected/disconnected triggers post suggestions by default; automatic execution requires explicit opt-in.
+- **Hybrid perception and local OCR**: use rich accessibility snapshots first, supplement sparse or empty trees with bundled on-device Chinese/Latin OCR, and fall back to screenshot vision without sending screen content to a third-party OCR service.
+- **Proactive triggers and automation suggestions**: notifications, charging, WiFi, Bluetooth, daily time, battery thresholds and foreground apps; repeated successful tasks produce reviewable suggestions, but nothing is scheduled until you confirm and save it.
+- **Personal memory center**: structured global, contact and app memories with expiry, editing and per-item deletion; credentials and verification codes are rejected, and voice commands support "remember..." and "forget...".
+- **App adapter packs and skill retrieval**: versioned adapters for WeChat, Alipay, Settings, Messages, Phone and Amap with page signals and freshness checks; skill ranking uses success feedback, installed versions and app context.
+- **Semantic verification and duplicate protection**: post-action checks for foreground app, text readback and visible changes with bounded recovery; externally visible writes use a durable idempotency ledger.
+- **Local voice routing and compound requests**: foreground an app, open system panels, set an alarm, manage memory, or resolve a contact locally before launching a compound message flow.
+- **Event-driven waits and parallel preparation**: wait for the next notification, network, Bluetooth or battery event instead of polling; memory, session and experience context are prepared concurrently.
+- **Evaluation closed loop**: each task records duration, steps and tokens; Evaluation summarizes pass rate, score, runtime, tokens and regressions and can relaunch a case prompt.
 - **Wake-word feedback and live captions**: a short chime, double vibration and a floating caption card confirm detection (falling back to a notification without overlay permission). Captions stream as you speak, and voice edits such as cancel, retry, undo, "change X to Y", "not X, but Y" and "no, ..." correct the draft before sending; choose immediate send, a 1.5s confirmation window or manual confirmation.
+- **Continuous conversation and multiple wake phrases**: enable up to 3 wake phrases; after a reply Droidance keeps listening for about 6 seconds so follow-ups share the same conversation without another wake word, exiting on "结束 / 没事了" or timeout. A guided calibration runs 5 prompted trials and a 4-second quiet check for hits, misses, false wakes and a sensitivity recommendation.
+- **Emergency stop and voice interruption**: a Quick Settings "Stop Droidance" tile cancels queued and running work; the floating caption shows a Stop task button while executing, and phrases such as "停止任务 / 取消任务 / 停下" interrupt a running wake task.
+- **Notification digest and confirmed replies**: Workbench Notifications reads current notifications, summarizes selected items through the configured model without tools, and drafts editable replies that are sent through the notification's direct-reply action only after confirmation. Optional message alerts honor quiet hours and an important-contacts list, and tapping an alert opens the Notifications tab.
 - **File and document intake**: share images, PDFs, text, JSON and tables from Android's share sheet; PDF pages are rendered as images automatically.
 - **Unified task and model dashboards**: Workbench Tasks shows status, duration, tokens, artifacts and pending approvals; Workbench Models shows success rate, latency, cache hit rate, fallback order and plain-language failure explanations.
 - **Privacy console**: set per-app Allow, No screen or Block policies; protected screens are stopped before screenshots or accessibility text reach the model. Settings includes one-tap clearing of assistant data.
@@ -173,7 +183,7 @@ See [CONTRIBUTING](CONTRIBUTING.md) for development conventions and validation.
 
 1. **Built-in ADB: the phone connects to itself**: The app ships a complete wireless debugging client. It finds the local port with mDNS, pairs over SPAKE2 with `libadb.so` (BoringSSL), then connects to the system `adbd` with a Kotlin TLS ADB client and a local RSA key to start a resident shell-identity process, the Sidecar. No root or computer is needed. On a rooted device, you can instead grant Root access to start the same Sidecar without wireless debugging.
 2. **Virtual space**: the sidecar creates a separate virtual display. Apps open on it with the apps and signed-in accounts already on your phone, not a copy of their data.
-3. **Vision-only perception**: the agent reads only screenshots of the virtual display, zooming into regions when needed. It does not read the UI hierarchy, use an accessibility service or rely on a local OCR model.
+3. **Hybrid screen perception**: accessibility semantic nodes are preferred when available; bundled on-device OCR supplements sparse pages, and virtual-display screenshots with the vision model remain the fallback. Privacy policies block protected screens before any channel reaches the model.
 4. **Single-agent decisions**: one agent decides from the screen and context whether to answer directly, use a system capability (calendar, SMS, contacts and so on), run an isolated script or operate the interface. There is no separate intent classifier or planner.
 5. **Execution and reporting**: taps, text input and swipes go to the same virtual display. After each step the agent observes the screen again before deciding what to do next. The run is recorded locally, and results are reported in the app and through local notifications.
 
@@ -241,7 +251,7 @@ Runtime permissions can be revoked in system settings at any time. After wireles
 
 ## 🗺️ Roadmap
 
-- See [ROADMAP.md](ROADMAP.md): 0.6.6 shipped task recovery, skills from demonstrations, the full floating assistant, proactive triggers and versioned app playbooks; 0.6.7 shipped file intake, remote collaboration, the unified task dashboard, the privacy console and model cost analytics; 0.6.8 upgrades wake-word feedback with live captions, voice editing and send confirmation.
+- See [ROADMAP.md](ROADMAP.md): 0.6.6 shipped task recovery, skills from demonstrations, the full floating assistant, proactive triggers and versioned app playbooks; 0.6.7 shipped file intake, remote collaboration, the unified task dashboard, the privacy console and model cost analytics; 0.6.8 upgraded wake-word feedback with live captions, voice editing and send confirmation; 0.6.9 added continuous conversation, multi-phrase calibration, emergency stop and notification digest with confirmed replies; 0.6.10 adds hybrid perception/local OCR, app adapters, semantic verification, idempotency, local intent routing, automation suggestions, the personal memory center and evaluation metrics.
 - [ ] Pro and Ultra modes: more advanced operations and Geek Mode
 - [ ] Sub-agents: run sub-agent tasks in parallel across virtual spaces
 

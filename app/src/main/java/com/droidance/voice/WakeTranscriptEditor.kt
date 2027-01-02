@@ -61,7 +61,9 @@ data class WakeTranscriptUpdate(
 object WakeTranscriptEditor {
     private val cancelCommands = setOf(
         "取消", "取消吧", "算了", "算了吧", "不用了", "不做了", "停止", "停止监听",
-        "cancel", "cancel it", "never mind", "stop"
+        "结束", "结束对话", "退出", "退出对话", "没事了", "没有事了", "没有了",
+        "不用了谢谢", "再见", "cancel", "cancel it", "never mind", "stop",
+        "exit", "done", "goodbye", "that's all", "that is all"
     )
     private val restartCommands = setOf(
         "重说", "重来", "全部重来", "重新说", "重新说一遍", "清空重说", "清除重说",

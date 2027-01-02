@@ -47,6 +47,7 @@ internal suspend fun runWakeCommandSession(
     context: Context,
     voiceSettings: VoiceSettings,
     wakeSettings: WakeWordSettings,
+    continuous: Boolean = false,
     onState: (WakeWordUiState, WakeWordActions) -> Unit
 ): WakeCommandOutcome = coroutineScope {
     val events = Channel<CommandEvent>(Channel.UNLIMITED)
@@ -59,6 +60,7 @@ internal suspend fun runWakeCommandSession(
         override fun beginEdit() { events.trySend(CommandEvent.BeginEdit) }
         override fun commitEdit(text: String) { events.trySend(CommandEvent.CommitEdit(text)) }
         override fun cancelEdit() { events.trySend(CommandEvent.CancelEdit) }
+        override fun stopTask() = Unit
     }
 
     var draft = WakeTranscriptDraft()
@@ -88,7 +90,8 @@ internal suspend fun runWakeCommandSession(
             countdownMs = if (phase == WakeWordPhase.CONFIRMING) remaining else null,
             countdownFraction = if (phase == WakeWordPhase.CONFIRMING) fraction else null,
             speaking = speaking,
-            waitingForEdit = editing
+            waitingForEdit = editing,
+            continuous = continuous
         )
     }
 
@@ -286,7 +289,8 @@ internal suspend fun runWakeCommandSession(
                         ) {
                             beginConfirm()
                         } else if (draft.isEmpty && interim.isBlank() && !speaking &&
-                            current - lastActivity >= NO_SPEECH_TIMEOUT_MS
+                            current - lastActivity >= if (continuous) FOLLOW_UP_NO_SPEECH_TIMEOUT_MS
+                            else NO_SPEECH_TIMEOUT_MS
                         ) {
                             outcome = WakeCommandOutcome.Timeout(everHadSpeech)
                         }
@@ -366,6 +370,7 @@ private fun now(): Long = android.os.SystemClock.elapsedRealtime()
 private const val TICK_MS = 55L
 private const val END_SILENCE_MS = 300L
 private const val NO_SPEECH_TIMEOUT_MS = 4_500L
+private const val FOLLOW_UP_NO_SPEECH_TIMEOUT_MS = 6_000L
 private const val MAX_SESSION_MS = 32_000L
 private const val CONFIRM_WINDOW_MS = 1_500L
 private const val COUNTDOWN_UPDATE_MS = 90L

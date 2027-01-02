@@ -140,6 +140,8 @@ fun AppNavigation(
     initialAutoSend: Boolean = false,
     resultConversationId: String? = null,
     permissionNavigation: Boolean = false,
+    initialWorkbenchTab: String? = null,
+    onWorkbenchOpened: () -> Unit = {},
     onConversationShown: (String) -> Unit,
     onOnboardingCompleted: () -> Unit,
     onResultOpened: () -> Unit = {}
@@ -164,12 +166,21 @@ fun AppNavigation(
     var handledInitialPrompt by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(normalizedInitialPrompt)
     }
+    var pendingWorkbenchTab by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(initialWorkbenchTab)
+    }
+    LaunchedEffect(initialWorkbenchTab) {
+        if (initialWorkbenchTab != null) pendingWorkbenchTab = initialWorkbenchTab
+    }
 
     // 启动决策：任务正在跑 → resume；有历史对话 → resume 最近一条；否则新建
-    val startDestination = remember(normalizedInitialPrompt, initialAutoSend, lastConversationId) {
+    val startDestination = remember(
+        normalizedInitialPrompt, initialAutoSend, lastConversationId, initialWorkbenchTab
+    ) {
         when {
             initialResultConversationId != null -> SubRoutes.buildChatRoute(initialResultConversationId)
             onboardingComplete == false -> SubRoutes.ONBOARDING
+            initialWorkbenchTab != null -> SubRoutes.WORKBENCH
             normalizedInitialPrompt != null ->
                 SubRoutes.buildNewChatRoute(normalizedInitialPrompt, initialAutoSend)
             agentRuntime.currentConversationId.value != null &&
@@ -191,6 +202,14 @@ fun AppNavigation(
             popUpTo(navController.graph.id)
             launchSingleTop = true
         }
+    }
+    LaunchedEffect(initialWorkbenchTab, onboardingFinished) {
+        if (initialWorkbenchTab == null || !onboardingFinished) return@LaunchedEffect
+        drawerState.close()
+        if (navController.currentDestination?.route != SubRoutes.WORKBENCH) {
+            navController.navigate(SubRoutes.WORKBENCH) { launchSingleTop = true }
+        }
+        onWorkbenchOpened()
     }
     val showConnectionFeedback = onboardingFinished &&
         !currentRoute.startsWith(SubRoutes.AIR_PAIRING) && currentRoute != SubRoutes.DEVICE_CONNECTION && lifecycle == Lifecycle.State.RESUMED
@@ -397,6 +416,11 @@ fun AppNavigation(
             // ====== 智能体工作台 ======
             composable(SubRoutes.WORKBENCH) {
                 WorkbenchScreen(
+                    initialTab = when (pendingWorkbenchTab) {
+                        "notifications" -> com.droidance.ui.viewmodel.WorkbenchTab.NOTIFICATIONS
+                        else -> null
+                    },
+                    onInitialTabApplied = { pendingWorkbenchTab = null },
                     onNavigateBack = { navController.popBackStack() },
                     onOpenConversation = { threadId, turnId ->
                         navController.navigate(SubRoutes.buildChatRoute(threadId, turnId))

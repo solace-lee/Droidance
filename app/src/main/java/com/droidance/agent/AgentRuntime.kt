@@ -124,7 +124,10 @@ class AgentRuntime @Inject constructor(
     private val processClient: com.droidance.runtime.RuntimeProcessClient,
     private val evaluationRepository: LocalEvaluationRepository,
     private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository,
-    private val voiceContactRepository: com.droidance.voicecontacts.LocalVoiceContactRepository
+    private val voiceContactRepository: com.droidance.voicecontacts.LocalVoiceContactRepository,
+    private val appAdapterRepository: com.droidance.knowledge.AppAdapterRepository,
+    private val automationSuggestionStore: com.droidance.automation.AutomationSuggestionStore,
+    private val tokenUsageRepository: com.droidance.config.TokenUsageRepository
 ) : ToolInteractionPort, ConversationTaskRuntime {
     override val remoteQueue: Boolean get() = !processClient.isOwner
     override val remoteTasks get() = processClient.queuedTasks.takeUnless { processClient.isOwner }
@@ -900,7 +903,7 @@ class AgentRuntime @Inject constructor(
                 policy = policy,
                 foregroundPackage = null
             )
-            knowledge.skillEngine.catalogContext(emptySet(), minOf(policy.skillCatalogMaxChars, 1500), query, compact = true)
+            knowledge.skillCatalogContext(emptySet(), minOf(policy.skillCatalogMaxChars, 1500), query, compact = true)
         }
     }
 
@@ -2022,7 +2025,8 @@ host = object : com.droidance.core.agent.TurnHost {
         val text = listOfNotNull(
             skillGuide,
             selectedSkillContext,
-            knowledge.skillEngine.catalogContext(availableCapabilities, catalogLimit, query, compact = live),
+            knowledge.skillCatalogContext(availableCapabilities, catalogLimit, query, compact = live),
+            appAdapterRepository.promptContext(query, minOf(1_200, catalogLimit)),
             deviceKnowledgeContext,
             voiceContactContext,
             envGuide +
@@ -2054,9 +2058,18 @@ host = object : com.droidance.core.agent.TurnHost {
                 durableTurn?.scope?.let { scope ->
                     runCatching {
                         val events = eventStore.eventsForTurn(scope.turnId)
-                        val trace = TaskEvaluationTraceProjector.project(events, scope.threadId, scope.turnId)
+                        val projected = TaskEvaluationTraceProjector.project(events, scope.threadId, scope.turnId)
                             ?: return@runCatching
+                        val totals = tokenUsageRepository.turnRecords.value.firstOrNull {
+                            it.threadId == scope.threadId && it.turnId == scope.turnId
+                        }?.totals
+                        val trace = projected.copy(
+                            inputTokens = totals?.inputTokens ?: 0L,
+                            outputTokens = totals?.outputTokens ?: 0L,
+                            cachedInputTokens = totals?.cachedInputTokens ?: 0L
+                        )
                         val results = evaluationRepository.recordTrace(trace)
+                        automationSuggestionStore.observe(trace)
                         val healthPassed = results.firstOrNull { it.caseId == RUNTIME_HEALTH_CASE_ID }?.passed == true
                         deviceKnowledgeRepository.finalizeTaskKnowledge(
                             trace = trace,

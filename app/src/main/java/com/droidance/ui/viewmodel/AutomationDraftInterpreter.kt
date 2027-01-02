@@ -29,7 +29,8 @@ data class AutomationDraft(
     val referenceTimeMs: Long = 0L,
     val clarification: String = "",
     val titleWasGenerated: Boolean = true,
-    val editingAutomationId: String? = null
+    val editingAutomationId: String? = null,
+    val suggestionId: String? = null
 )
 
 @Singleton

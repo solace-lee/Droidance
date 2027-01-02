@@ -27,13 +27,30 @@ import kotlin.math.roundToInt
  */
 class DroidanceAccessibilityService : AccessibilityService() {
     private val captureLock = Any()
+    @Volatile private var lastForegroundPackage: String? = null
+    @Volatile private var lastForegroundEventAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeService = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString()?.trim().orEmpty()
+        if (pkg.isBlank() || pkg == packageName) return
+        val now = System.currentTimeMillis()
+        if (pkg == lastForegroundPackage && now - lastForegroundEventAtMs < FOREGROUND_DEBOUNCE_MS) return
+        lastForegroundPackage = pkg
+        lastForegroundEventAtMs = now
+        runCatching {
+            sendBroadcast(
+                Intent(this, com.droidance.automation.ProactiveEventReceiver::class.java)
+                    .setAction(com.droidance.automation.ProactiveEventReceiver.ACTION_APP_FOREGROUND)
+                    .putExtra(com.droidance.automation.ProactiveEventReceiver.EXTRA_PACKAGE_NAME, pkg)
+            )
+        }
+    }
 
     override fun onInterrupt() = Unit
 
@@ -268,6 +285,7 @@ class DroidanceAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         private var activeService: DroidanceAccessibilityService? = null
+        private const val FOREGROUND_DEBOUNCE_MS = 1_200L
 
         internal fun activeService(): DroidanceAccessibilityService? = activeService
 

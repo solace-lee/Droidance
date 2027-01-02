@@ -22,6 +22,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -59,8 +61,11 @@ internal interface RuntimeOwnerEntryPoint {
     fun shell(): com.droidance.core.device.tools.AdbShellExecutor
     fun proactiveRules(): com.droidance.automation.ProactiveRuleStore
     fun proactiveCoordinator(): com.droidance.automation.ProactiveCoordinator
+    fun proactiveEvents(): com.droidance.automation.ProactiveEventBus
+    fun operationLedger(): com.droidance.agent.DurableIdempotencyLedger
     fun privacyPolicies(): com.droidance.privacy.AppPrivacyPolicyStore
     fun remoteWorkers(): com.droidance.remote.RemoteWorkerStore
+    fun notifications(): com.droidance.automation.ResidentNotificationAccess
 }
 
 /** Instantiates the existing single Agent graph in the resident shell process. */
@@ -345,11 +350,62 @@ object RuntimeProcessHost {
                 "proactiveAdmin" -> proactiveAdmin(values)
                 "privacyAdmin" -> privacyAdmin(values)
                 "remoteWorkerAdmin" -> remoteWorkerAdmin(values)
+                "notifications" -> notificationsSnapshot()
+                "notificationReply" -> Bundle().apply {
+                    val key = requireNotNull(values.getString("key"))
+                    val text = values.getString("text").orEmpty()
+                    val operationArguments = buildJsonObject {
+                        put("key", JsonPrimitive(key))
+                        put("text", JsonPrimitive(text))
+                    }.toString()
+                    val ledger = entry.operationLedger()
+                    val decision = ledger.reserve(
+                        toolName = "notificationReply",
+                        arguments = operationArguments,
+                        scope = "notification:$key",
+                        ttlMs = 120_000L
+                    )
+                    if (decision is com.droidance.core.agent.IdempotencyDecision.Blocked) {
+                        putBoolean("result", false)
+                        putBoolean("duplicate", true)
+                        putString("detail", "IDEMPOTENT_REPLAY_BLOCKED")
+                        return@apply
+                    }
+                    val fingerprint = (decision as com.droidance.core.agent.IdempotencyDecision.Allowed).fingerprint
+                    val delivered = runCatching {
+                        entry.notifications().replyToNotification(key, text)
+                    }.getOrDefault(false)
+                    if (delivered) ledger.complete(fingerprint, "notification reply delivered")
+                    else ledger.release(fingerprint)
+                    putBoolean(
+                        "result",
+                        delivered
+                    )
+                }
+                "notificationClick" -> Bundle().apply {
+                    putBoolean(
+                        "result",
+                        runCatching {
+                            entry.notifications().clickNotification(
+                                requireNotNull(values.getString("key")),
+                                null
+                            )
+                        }.getOrDefault(false)
+                    )
+                }
                 "clearAssistantData" -> clearAssistantData()
                 "proactiveExternalEvent" -> {
-                    entry.proactiveCoordinator().handleExternalEvent(
-                        requireNotNull(values.getString("event"))
-                    )
+                    val encoded = values.getString("event_json")
+                    val event = if (encoded != null) {
+                        Json.decodeFromString<com.droidance.automation.ProactiveEvent>(encoded)
+                    } else {
+                        val type = com.droidance.automation.ProactiveTriggerType.valueOf(
+                            requireNotNull(values.getString("event"))
+                        )
+                        com.droidance.automation.ProactiveEvent(type = type, source = "system:${type.name}")
+                    }
+                    entry.proactiveEvents().publish(event)
+                    entry.proactiveCoordinator().handleExternalEvent(event)
                     Bundle.EMPTY
                 }
                 "permission" -> {
@@ -443,6 +499,7 @@ object RuntimeProcessHost {
                     Bundle().apply { putBoolean("result", launched) }
                 }
                 "stop" -> { runtime.stopCurrentMobileUse(values.getString("origin") ?: "user"); Bundle() }
+                "emergencyStop" -> emergencyStop(values.getString("origin") ?: "emergency")
                 "cancel" -> { runtime.cancelCurrentTask(values.getString("taskId"), values.getString("origin") ?: "user"); Bundle() }
                 "mainControl" -> Bundle().apply {
                     putBoolean("result", runtime.mainControl(values.getString("turnId")!!, values.getBoolean("resume")))
@@ -634,6 +691,18 @@ object RuntimeProcessHost {
             }
         }
 
+        private fun emergencyStop(origin: String): Bundle {
+            val safeOrigin = origin.trim().take(80).ifBlank { "emergency" }
+            entry.tasks().activeTasks.value.keys.forEach { conversationId ->
+                entry.tasks().stop(conversationId, safeOrigin)
+            }
+            runtime.stopCurrentMobileUse(safeOrigin)
+            entry.floatingAssistant().request(
+                com.droidance.agent.FloatingAssistantMode.HIDDEN
+            )
+            return Bundle().apply { putBoolean("result", true) }
+        }
+
         private fun automationAdmin(values: Bundle): Bundle {
             val manager = entry.automations()
             val id = values.getString("id").orEmpty()
@@ -708,6 +777,18 @@ object RuntimeProcessHost {
             }
         }
 
+        private fun notificationsSnapshot(): Bundle {
+            val access = runCatching { entry.notifications() }.getOrNull()
+            val available = runCatching { access?.available() == true }.getOrDefault(false)
+            val items = if (available) {
+                runCatching { access?.getAllNotifications().orEmpty() }.getOrDefault(emptyList())
+            } else emptyList()
+            return Bundle().apply {
+                putBoolean("available", available)
+                putString("items", Json.encodeToString(items))
+            }
+        }
+
         private fun remoteWorkerAdmin(values: Bundle): Bundle {
             val store = entry.remoteWorkers()
             return Bundle().apply {
@@ -748,6 +829,9 @@ object RuntimeProcessHost {
                     entry.takeovers().clear()
                     entry.diagnostics().clearAll()
                     entry.files().deleteFile("debug/conversation-latest.md")
+                    entry.files().deleteFile("memory/personal_memory.json")
+                    entry.files().deleteFile("automation/suggestions.json")
+                    entry.files().deleteFile("global/idempotency.json")
                 }
             }
             return Bundle().apply { putBoolean("result", true) }

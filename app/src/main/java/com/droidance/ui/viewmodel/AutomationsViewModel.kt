@@ -11,6 +11,9 @@ import com.droidance.automation.AutomationDefinition
 import com.droidance.automation.AutomationManager
 import com.droidance.automation.AutomationSchedule
 import com.droidance.automation.AutomationStore
+import com.droidance.automation.AutomationSuggestion
+import com.droidance.automation.AutomationSuggestionStatus
+import com.droidance.automation.AutomationSuggestionStore
 import com.droidance.automation.ProactiveRule
 import com.droidance.automation.ProactiveRuleManager
 import com.droidance.automation.ProactiveTriggerType
@@ -38,11 +41,14 @@ class AutomationsViewModel @Inject constructor(
     private val store: AutomationStore,
     private val manager: AutomationManager,
     private val draftInterpreter: AutomationDraftInterpreter,
-    private val proactiveManager: ProactiveRuleManager
+    private val proactiveManager: ProactiveRuleManager,
+    private val suggestionStore: AutomationSuggestionStore
 ) : ViewModel() {
     val definitions: StateFlow<List<AutomationDefinition>> = store.definitions
     val occurrences = store.occurrences
     val proactiveRules: StateFlow<List<ProactiveRule>> = proactiveManager.rules
+    private val _suggestions = MutableStateFlow<List<AutomationSuggestion>>(emptyList())
+    val suggestions: StateFlow<List<AutomationSuggestion>> = _suggestions.asStateFlow()
 
     private val _draft = MutableStateFlow<AutomationDraft?>(null)
     val draft: StateFlow<AutomationDraft?> = _draft.asStateFlow()
@@ -51,6 +57,10 @@ class AutomationsViewModel @Inject constructor(
     val isGeneratingDraft: StateFlow<Boolean> = _isGeneratingDraft.asStateFlow()
     private var generationJob: Job? = null
     private var generationVersion = 0L
+
+    init {
+        refreshSuggestions()
+    }
 
     private val _draftError = MutableStateFlow<AutomationDraftError?>(null)
     val draftError: StateFlow<AutomationDraftError?> = _draftError.asStateFlow()
@@ -149,6 +159,10 @@ class AutomationsViewModel @Inject constructor(
                 checkNotNull(manager.update(currentDraft.editingAutomationId, title, instruction,
                     schedule, originalRequest = currentDraft.originalRequest))
             }
+            currentDraft.suggestionId?.let { id ->
+                runCatching { suggestionStore.markAccepted(id) }
+                refreshSuggestions()
+            }
             _draft.value = null
             _draftError.value = null
             _failure.value = null
@@ -175,7 +189,11 @@ class AutomationsViewModel @Inject constructor(
         packageFilter: String,
         keyword: String,
         excludeKeyword: String,
-        autoRun: Boolean
+        autoRun: Boolean,
+        networkNameFilter: String = "",
+        deviceNameFilter: String = "",
+        timeOfDay: String = "",
+        batteryThreshold: Int = 20
     ) = proactiveChange {
         val now = System.currentTimeMillis()
         proactiveManager.upsert(
@@ -186,6 +204,10 @@ class AutomationsViewModel @Inject constructor(
                 packageFilter = packageFilter.trim(),
                 keyword = keyword.trim(),
                 excludeKeyword = excludeKeyword.trim(),
+                networkNameFilter = networkNameFilter.trim(),
+                deviceNameFilter = deviceNameFilter.trim(),
+                timeOfDay = timeOfDay.trim(),
+                batteryThreshold = batteryThreshold.coerceIn(1, 100),
                 autoRun = autoRun,
                 createdAtMs = now,
                 updatedAtMs = now
@@ -200,6 +222,47 @@ class AutomationsViewModel @Inject constructor(
 
     fun runProactiveNow(id: String) = proactiveChange {
         check(proactiveManager.runNow(id)) { "PROACTIVE_RUN_FAILED" }
+    }
+
+    fun useSuggestion(suggestion: AutomationSuggestion) {
+        val now = ZonedDateTime.now()
+        _draft.value = AutomationDraft(
+            title = suggestion.title,
+            instruction = suggestion.instruction,
+            schedule = AutomationSchedule(
+                cadence = AutomationCadence.DAILY,
+                runAtMs = now.toInstant().toEpochMilli(),
+                hour = now.hour,
+                minute = now.minute,
+                timeZoneId = now.zone.id
+            ),
+            originalRequest = suggestion.instruction,
+            titleWasGenerated = false,
+            suggestionId = suggestion.id
+        )
+        _draftError.value = null
+        _failure.value = null
+    }
+
+    fun dismissSuggestion(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { suggestionStore.dismiss(id) }
+            }
+            refreshSuggestions()
+        }
+    }
+
+    private fun refreshSuggestions() {
+        viewModelScope.launch {
+            _suggestions.value = withContext(Dispatchers.IO) {
+                runCatching {
+                    suggestionStore.snapshot().suggestions.filter {
+                        it.status == AutomationSuggestionStatus.PENDING
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }
     }
 
     private fun proactiveChange(action: () -> Unit) {

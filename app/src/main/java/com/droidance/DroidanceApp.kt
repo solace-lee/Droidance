@@ -5,6 +5,7 @@ package com.droidance
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -67,6 +68,7 @@ class DroidanceApp : Application(), Configuration.Provider {
 
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private val activeWifiNetworks = ConcurrentHashMap.newKeySet<Network>()
+    @Volatile private var lastWifiConnected: Boolean? = null
     // Connection callbacks can write remote diagnostics and wait for the owner.
     // Keep them ordered without occupying the UI looper that receives its Binder.
     private val networkHandler by lazy {
@@ -165,11 +167,13 @@ class DroidanceApp : Application(), Configuration.Provider {
             val wifiCallback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     activeWifiNetworks.add(network)
+                    notifyWifiState(connected = true)
                     scheduleAirWifiTransportRefresh("available")
                 }
 
                 override fun onLost(network: Network) {
                     activeWifiNetworks.remove(network)
+                    notifyWifiState(connected = activeWifiNetworks.isNotEmpty())
                     notifyAirWifiTransportLost()
                 }
             }
@@ -198,6 +202,19 @@ class DroidanceApp : Application(), Configuration.Provider {
             airModePairingManager.onWifiNetworkChanged(
                 "lost",
                 activeWifiNetworks.isNotEmpty()
+            )
+        }
+    }
+
+    private fun notifyWifiState(connected: Boolean) {
+        val previous = lastWifiConnected
+        lastWifiConnected = connected
+        if (previous == null || previous == connected) return
+        runCatching {
+            sendBroadcast(
+                Intent(this, com.droidance.automation.ProactiveEventReceiver::class.java)
+                    .setAction(com.droidance.automation.ProactiveEventReceiver.ACTION_WIFI)
+                    .putExtra(com.droidance.automation.ProactiveEventReceiver.EXTRA_CONNECTED, connected)
             )
         }
     }

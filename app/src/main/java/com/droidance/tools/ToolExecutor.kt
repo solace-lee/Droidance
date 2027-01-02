@@ -106,10 +106,12 @@ class ToolExecutor @Inject constructor(
     private val knowledgeTools: KnowledgeToolHandler,
     private val workspaceTools: WorkspaceToolHandler,
     private val operationRecorder: com.droidance.agent.OperationRecorder,
+    private val idempotencyLedger: com.droidance.agent.DurableIdempotencyLedger,
     private val subagentTool: SubagentTool,
     private val mcpTool: McpTool,
     private val floatingAssistantWindow: FloatingAssistantWindowService,
     private val proactiveTool: ProactiveTool,
+    private val proactiveEventBus: com.droidance.automation.ProactiveEventBus,
     private val remoteTaskTool: RemoteTaskTool,
     private val privacyPolicies: com.droidance.privacy.AppPrivacyPolicyStore
 ) : ScriptExecutionPort, com.droidance.core.agent.ports.ToolExecutorPort {
@@ -379,6 +381,7 @@ class ToolExecutor @Inject constructor(
         val tapFeedback = TapFeedbackCapture(eventToolCallId, observationSession.decisionObservation)
         var completedToolResult: ToolExecutionResult? = null
         var handlerStarted = false
+        var ledgerFingerprint: String? = null
         val invocationScreenMember = coroutineContext[ScreenActionSequenceMember]
         var preActionObservationMetrics: Map<String, Long> = emptyMap()
         var preActionObservationFinishedAtElapsedMs: Long? = null
@@ -416,6 +419,13 @@ class ToolExecutor @Inject constructor(
                 argumentsJson = toolCall.arguments,
                 result = retained
             )
+            ledgerFingerprint?.let { fingerprint ->
+                if (!handlerStarted || retained.executionStatus == com.droidance.core.agent.event.ToolExecutionStatus.NOT_EXECUTED) {
+                    runCatching { idempotencyLedger.release(fingerprint) }
+                } else {
+                    runCatching { idempotencyLedger.complete(fingerprint, retained.outputText) }
+                }
+            }
             return retained
         }
 
@@ -521,6 +531,37 @@ class ToolExecutor @Inject constructor(
             }
             if (toolCall.name == DeviceToolNames.SCREEN_ACT) {
                 privacyBlockedInteraction()?.let { return finishEvent(it) }
+            }
+            if (com.droidance.core.agent.OperationIdempotencyPolicy.requiresLedger(toolCall.name, toolCall.arguments)) {
+                val ledgerScope = com.droidance.core.agent.OperationIdempotencyPolicy
+                    .explicitScope(toolCall.arguments)
+                    ?: turnBinding.sessionContext.turnId
+                when (val decision = idempotencyLedger.reserve(
+                    toolName = toolCall.name,
+                    arguments = toolCall.arguments,
+                    scope = ledgerScope
+                )) {
+                    is com.droidance.core.agent.IdempotencyDecision.Blocked -> {
+                        val previous = decision.entry
+                        return finishEvent(ToolProtocolResult.notExecuted(
+                            code = "IDEMPOTENT_REPLAY_BLOCKED",
+                            retryable = false,
+                            details = buildJsonObject {
+                                put("tool", JsonPrimitive(toolCall.name))
+                                put("prior_state", JsonPrimitive(previous.state.name))
+                                put("prior_updated_at_ms", JsonPrimitive(previous.updatedAtMs))
+                                put("fingerprint", JsonPrimitive(previous.fingerprint.take(80)))
+                                put(
+                                    "reason",
+                                    JsonPrimitive("This exact external side effect is already reserved or completed in the current scope.")
+                                )
+                            }
+                        ))
+                    }
+                    is com.droidance.core.agent.IdempotencyDecision.Allowed -> {
+                        ledgerFingerprint = decision.fingerprint
+                    }
+                }
             }
             turnBinding.progress.updateCurrentToolDetail(toolCall.name, toolCall.arguments)
             val executionPath = ExecutionPathClassifier.classify(toolCall.name, toolCall.arguments)
@@ -1236,7 +1277,7 @@ class ToolExecutor @Inject constructor(
             { toolRegistry.allTools().keys }
         )
 
-        MetaToolRegistrar(::register).registerAll()
+        MetaToolRegistrar(::register, proactiveEventBus).registerAll()
         register(ReportResultTool { section -> ruleConfigManager.readMarkdownSection("agent_core.md", section) })
         CompletionToolRegistrar(::register, ::completionForTurn,
             ruleConfigManager.readMarkdownSection("completion_recovery.md", "public_result"),

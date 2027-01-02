@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
         private const val DEBUG_TOKEN_FILE = "debug_intent_token"
         const val EXTRA_OPEN_UPDATE = "openUpdate"
         const val EXTRA_PREFILL_PROMPT = "prefillPrompt"
+        const val EXTRA_OPEN_WORKBENCH = "openWorkbench"
         private const val EXTRA_RESULT_CONVERSATION_ID = "resultConversationId"
 
         fun taskResultIntent(context: Context, conversationId: String): Intent =
@@ -77,9 +78,16 @@ class MainActivity : AppCompatActivity() {
 
     private var resultConversationId by mutableStateOf<String?>(null)
     private var prefillPrompt by mutableStateOf<String?>(null)
+    private var openWorkbenchTab by mutableStateOf<String?>(null)
 
     private fun acceptPrefillPrompt(source: Intent) {
         prefillPrompt = source.getStringExtra(EXTRA_PREFILL_PROMPT)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+    }
+
+    private fun acceptWorkbenchIntent(source: Intent) {
+        openWorkbenchTab = source.getStringExtra(EXTRA_OPEN_WORKBENCH)
             ?.trim()
             ?.takeIf(String::isNotBlank)
     }
@@ -104,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         permissionNavigation = intent.hasExtra(PermissionBroker.EXTRA_PERMISSION_REQUEST_ID)
         resultConversationId = intent.getStringExtra(EXTRA_RESULT_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
         acceptPrefillPrompt(intent)
+        acceptWorkbenchIntent(intent)
         openUpdateIfRequested(intent)
     }
 
@@ -124,6 +133,7 @@ class MainActivity : AppCompatActivity() {
         permissionNavigation = intent.hasExtra(PermissionBroker.EXTRA_PERMISSION_REQUEST_ID)
         resultConversationId = intent.getStringExtra(EXTRA_RESULT_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
         acceptPrefillPrompt(intent)
+        acceptWorkbenchIntent(intent)
         openUpdateIfRequested(intent)
         if (BuildConfig.DEBUG) debugTokenMatches(null) // creates the token file on first debug launch
         val debugPrompt = if (BuildConfig.DEBUG) {
@@ -151,6 +161,11 @@ class MainActivity : AppCompatActivity() {
                     initialAutoSend = debugAutoSend,
                     resultConversationId = resultConversationId,
                     permissionNavigation = permissionNavigation,
+                    initialWorkbenchTab = openWorkbenchTab,
+                    onWorkbenchOpened = {
+                        openWorkbenchTab = null
+                        intent.removeExtra(EXTRA_OPEN_WORKBENCH)
+                    },
                     onConversationShown = navigationPresentation::recordConversation,
                     onOnboardingCompleted = { navigationPresentation.recordOnboarding(true) },
                     onResultOpened = {

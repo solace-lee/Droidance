@@ -37,6 +37,8 @@ class KnowledgeToolHandler @Inject constructor(
     private val executionContextStore: ExecutionContextStore,
     private val deviceKnowledgeRepository: LocalDeviceKnowledgeRepository,
     private val voiceContactRepository: LocalVoiceContactRepository,
+    private val personalMemoryStore: com.droidance.memory.PersonalMemoryStore,
+    private val appAdapterRepository: com.droidance.knowledge.AppAdapterRepository,
     private val providerConfigManager: ProviderConfigManager
 ) {
     fun installedVersions(packages: Set<String>) = experiences.installedVersions(packages)
@@ -74,7 +76,11 @@ class KnowledgeToolHandler @Inject constructor(
         register(KnowledgeTool(
             repository = deviceKnowledgeRepository,
             voiceContacts = voiceContactRepository,
-            description = ruleConfigManager.readMarkdownSection("self_model.md", "knowledge_tool_description"),
+            personalMemory = personalMemoryStore,
+            appAdapters = appAdapterRepository,
+            description = ruleConfigManager.readMarkdownSection("self_model.md", "knowledge_tool_description") +
+                "\nPersonal memory: memory_upsert, memory_list, memory_search, memory_delete, memory_forget. " +
+                "Never store credentials. Built-in app playbooks: app_adapter with query and/or package_name.",
             queryContent = queryContent,
             scope = {
                 toolTurnServices.requireCurrent().sessionContext.let {

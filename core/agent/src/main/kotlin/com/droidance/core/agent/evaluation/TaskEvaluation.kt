@@ -26,6 +26,9 @@ data class TaskEvaluationTrace(
     val completionDiagnosticCode: String? = null,
     val durationMillis: Long? = null,
     val tools: List<EvalToolExecution> = emptyList(),
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cachedInputTokens: Long = 0L,
     val recordedAtMs: Long
 ) {
     val traceId: String get() = "$threadId:$turnId"

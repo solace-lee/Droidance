@@ -51,6 +51,9 @@ class ProactiveRuleStore @Inject constructor(
             packageFilter = rule.packageFilter.trim(),
             keyword = rule.keyword.trim(),
             excludeKeyword = rule.excludeKeyword.trim(),
+            networkNameFilter = rule.networkNameFilter.trim(),
+            deviceNameFilter = rule.deviceNameFilter.trim(),
+            timeOfDay = rule.timeOfDay.trim(),
             updatedAtMs = maxOf(rule.updatedAtMs, System.currentTimeMillis())
         )
         val existing = document.rules.firstOrNull { it.id == normalized.id }

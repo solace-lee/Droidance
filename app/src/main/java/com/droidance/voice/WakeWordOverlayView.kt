@@ -63,6 +63,7 @@ internal class WakeWordOverlayView(context: Context) : LinearLayout(context) {
     private val retryButton = actionButton(R.string.wake_word_action_retry, primary = false)
     private val editButton = actionButton(R.string.wake_word_action_edit, primary = false)
     private val sendButton = actionButton(R.string.wake_word_action_send, primary = true)
+    private val stopTaskButton = actionButton(R.string.wake_word_action_stop_task, primary = false)
     private val editCancelButton = actionButton(R.string.wake_word_action_cancel, primary = false)
     private val editDoneButton = actionButton(R.string.wake_word_action_done, primary = true)
 
@@ -171,7 +172,8 @@ internal class WakeWordOverlayView(context: Context) : LinearLayout(context) {
             setPadding(0, dp(8), 0, 0)
         }
         listOf(
-            cancelButton, retryButton, editButton, sendButton, editCancelButton, editDoneButton
+            cancelButton, retryButton, editButton, sendButton, stopTaskButton,
+            editCancelButton, editDoneButton
         ).forEach { button ->
             buttonRow.addView(button, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
                 marginStart = dp(6)
@@ -183,6 +185,7 @@ internal class WakeWordOverlayView(context: Context) : LinearLayout(context) {
         retryButton.setOnClickListener { actions?.retry() }
         editButton.setOnClickListener { enterEdit() }
         sendButton.setOnClickListener { actions?.send() }
+        stopTaskButton.setOnClickListener { actions?.stopTask() }
         editCancelButton.setOnClickListener { exitEdit(notify = true) }
         editDoneButton.setOnClickListener { finishEdit() }
         bind(state)
@@ -255,9 +258,13 @@ internal class WakeWordOverlayView(context: Context) : LinearLayout(context) {
         sendButton.alpha = if (newState.hasText) 1f else 0.38f
         editCancelButton.visibility = if (editing) VISIBLE else GONE
         editDoneButton.visibility = if (editing) VISIBLE else GONE
+        stopTaskButton.visibility = if (
+            !editing && newState.phase == WakeWordPhase.PROCESSING
+        ) VISIBLE else GONE
         buttonRow.visibility = if (
             cancelButton.visibility == VISIBLE || retryButton.visibility == VISIBLE ||
                 editButton.visibility == VISIBLE || sendButton.visibility == VISIBLE ||
+                stopTaskButton.visibility == VISIBLE ||
                 editCancelButton.visibility == VISIBLE || editDoneButton.visibility == VISIBLE
         ) VISIBLE else GONE
     }

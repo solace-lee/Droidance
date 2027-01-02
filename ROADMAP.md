@@ -51,3 +51,23 @@ This file records the agreed assistant-upgrade sequence.
 - **Send confirmation**: choose immediate send, a 1.5s confirmation window (default) or manual confirmation; speaking again during the countdown or tapping Edit pauses/replaces the auto-send.
 - **Recovery**: empty or silent commands show a clear error cue and automatically listen once more without requiring the wake word again.
 
+## Conversational control and notification assistant (0.6.9): shipped
+
+- **Continuous conversation**: after a reply, keep listening for about 6 seconds so follow-up requests share the same conversation without another wake word; say "结束 / 没事了" or time out to exit. Up to 8 follow-up turns is bounded per wake.
+- **Multiple wake phrases and calibration**: up to 3 wake phrases are matched by one offline spotter. A guided test runs 5 prompted trials plus a 4-second quiet check, reports hits, misses and false wakes, and recommends a sensitivity adjustment.
+- **Emergency stop and voice interruption**: a Quick Settings stop tile cancels UI-queued and resident tasks, hides takeovers/floating residency; the wake overlay exposes a Stop task button during execution; phrases such as "停止任务 / 取消任务 / 停下" interrupt a running wake command.
+- **Notification digest and confirmed replies**: Workbench Notifications lists current notifications, summarizes selected items through the configured model without tools, drafts editable replies, and sends through the notification's RemoteInput only after confirmation. Optional message alerts respect quiet hours and an important-contacts list; tapping an alert opens the Notifications tab.
+
+## Assistant intelligence, proactivity and memory (0.6.10): shipped
+
+- **Fused screen perception**: accessibility text first when rich, bundled on-device Chinese/Latin OCR for sparse or blocked accessibility screens, and screenshot/VLM fallback with channel provenance.
+- **App adapter packs**: versioned built-in adapters for WeChat, Alipay, Settings, Messages, Phone and Amap with page signals, safe actions and stale-version detection.
+- **Semantic action verification and recovery**: post-action checks for app foreground, input readback, text/visual changes and bounded recovery guidance; irreversible actions never auto-repeat.
+- **Duplicate-execution prevention**: durable operation ledger for external writes and explicit effect keys, scoped by turn unless the caller supplies a cross-turn idempotency key.
+- **Local intent routing and compound voice actions**: open or foreground an installed app, open system panels, set an alarm, remember/forget, and resolve contacts locally before launching a compound message workflow.
+- **Better skill and playbook retrieval**: feedback-weighted rankings, installed app/version affinity, stale-version penalties and app-adapter context injected into operator turns.
+- **Event-driven waits and parallel preparation**: notification/WiFi/Bluetooth/battery events wake waiting tools immediately, and memory/session/experience projections run concurrently.
+- **Evaluation closed loop**: task traces capture duration, steps and token totals; Workbench Evaluation shows aggregate pass/score/latency/token/regression metrics and can launch a case prompt again.
+- **Expanded proactive triggers and automation suggestions**: WiFi, Bluetooth, daily time, low/charged battery and foreground-app rules; repeated successful tasks create reviewable suggestions, but scheduling is created only after confirmation.
+- **Personalized memory center**: structured global/contact/app memory items with expiry, edit/delete UI, secret rejection, scoped context injection, voice remember/forget handling and agent tool operations.
+

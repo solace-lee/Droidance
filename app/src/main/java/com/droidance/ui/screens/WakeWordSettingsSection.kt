@@ -45,9 +45,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidance.R
 import com.droidance.voice.LocalModel
 import com.droidance.voice.VoiceSettings
+import com.droidance.voice.WakeCalibrationAdvice
+import com.droidance.voice.WakeCalibrationPhase
 import com.droidance.voice.WakeWordIssue
 import com.droidance.voice.WakeWordModelFiles
 import com.droidance.voice.WakeWordFeedbackPreview
@@ -67,7 +70,9 @@ internal fun WakeWordSettingsSection() {
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
     val initial = remember { WakeWordSettingsStore.read(app) }
-    var phrase by remember { mutableStateOf(initial.phrase) }
+    var phrases by remember {
+        mutableStateOf(initial.allPhrases.ifEmpty { listOf(initial.phrase) })
+    }
     var sensitivity by remember { mutableFloatStateOf(initial.sensitivity) }
     var issue by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -76,8 +81,11 @@ internal fun WakeWordSettingsSection() {
     var hapticFeedback by remember { mutableStateOf(initial.hapticFeedback) }
     var captionsEnabled by remember { mutableStateOf(initial.captionsEnabled) }
     var sendMode by remember { mutableStateOf(initial.sendMode) }
+    var continuousConversation by remember { mutableStateOf(initial.continuousConversation) }
     var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(app)) }
     val running by WakeWordService.running
+    val calibrationState by WakeWordService.calibration.collectAsStateWithLifecycle()
+    val calibrationActive = calibrationState?.active == true
 
     fun hasPermission() = ContextCompat.checkSelfPermission(
         app,
@@ -94,40 +102,69 @@ internal fun WakeWordSettingsSection() {
                         soundFeedback = soundFeedback,
                         hapticFeedback = hapticFeedback,
                         captionsEnabled = captionsEnabled,
-                        sendMode = sendMode
+                        sendMode = sendMode,
+                        continuousConversation = continuousConversation
                     )
                 )
             }
         }
     }
 
-    fun applyAndStart() {
+    fun startCalibrationNow() {
+        val phrase = WakeWordSettings.normalizePhrase(phrases.firstOrNull().orEmpty())
+        if (phrase.isBlank()) {
+            issue = R.string.wake_word_error_empty
+            return
+        }
+        if (!hasPermission()) {
+            issue = R.string.wake_word_permission_missing
+            return
+        }
+        issue = 0
+        WakeWordService.startCalibration(app, phrase, sensitivity)
+    }
+
+    fun applyAndStart(sensitivityOverride: Float? = null, enableAfter: Boolean = true) {
         if (busy) return
         issue = 0
         busy = true
-        val nextPhrase = WakeWordSettings.normalizePhrase(phrase)
+        val nextPhrases = phrases
+            .map(WakeWordSettings::normalizePhrase)
+            .filter(String::isNotBlank)
+            .distinct()
+            .take(WakeWordSettings.MAX_WAKE_PHRASES)
+        if (nextPhrases.isEmpty()) {
+            busy = false
+            issue = R.string.wake_word_error_empty
+            return
+        }
+        val targetSensitivity = (sensitivityOverride ?: sensitivity)
+            .coerceIn(WakeWordSettings.MIN_SENSITIVITY, WakeWordSettings.MAX_SENSITIVITY)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    WakeWordModelFiles.encode(app, nextPhrase)
+                    nextPhrases.forEach { WakeWordModelFiles.encode(app, it) }
                     WakeWordSettingsStore.save(
                         app,
                         WakeWordSettings(
-                            enabled = true,
-                            phrase = nextPhrase,
-                            sensitivity = sensitivity,
+                            enabled = enableAfter,
+                            phrase = nextPhrases.first(),
+                            sensitivity = targetSensitivity,
                             soundFeedback = soundFeedback,
                             hapticFeedback = hapticFeedback,
                             captionsEnabled = captionsEnabled,
-                            sendMode = sendMode
+                            sendMode = sendMode,
+                            extraPhrases = nextPhrases.drop(1),
+                            continuousConversation = continuousConversation
                         )
                     )
                 }
             }
             busy = false
             result.onSuccess {
-                phrase = nextPhrase
-                WakeWordService.start(app)
+                phrases = nextPhrases
+                sensitivity = targetSensitivity
+                if (enableAfter) WakeWordService.start(app)
             }.onFailure { error ->
                 issue = if (error is WakeWordValidationException) error.issue.messageRes()
                 else R.string.wake_word_model_error
@@ -220,24 +257,67 @@ internal fun WakeWordSettingsSection() {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
-                value = phrase,
-                onValueChange = {
-                    phrase = it.take(WakeWordSettings.MAX_CHARS)
-                    issue = 0
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.wake_word_phrase_label)) },
-                placeholder = { Text(stringResource(R.string.wake_word_phrase_hint)) },
-                singleLine = true,
-                isError = issue != 0,
-                supportingText = {
-                    Text(
-                        stringResource(
-                            issue.takeIf { it != 0 } ?: R.string.wake_word_phrase_help
-                        )
+            phrases.forEachIndexed { index, value ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { updated ->
+                            phrases = phrases.toMutableList().also {
+                                it[index] = updated.take(WakeWordSettings.MAX_CHARS)
+                            }
+                            issue = 0
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Text(
+                                if (index == 0) stringResource(R.string.wake_word_phrase_label)
+                                else stringResource(R.string.wake_word_phrase_backup_label, index)
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                stringResource(
+                                    if (index == 0) R.string.wake_word_phrase_hint
+                                    else R.string.wake_word_phrase_backup_hint
+                                )
+                            )
+                        },
+                        singleLine = true,
+                        isError = issue != 0 && index == 0
                     )
+                    if (phrases.size > 1) {
+                        TextButton(onClick = {
+                            phrases = phrases.filterIndexed { i, _ -> i != index }
+                                .ifEmpty { listOf("") }
+                            issue = 0
+                        }) {
+                            Text(stringResource(R.string.common_delete))
+                        }
+                    }
                 }
+            }
+            if (phrases.size < WakeWordSettings.MAX_WAKE_PHRASES) {
+                TextButton(
+                    onClick = {
+                        phrases = phrases + ""
+                        issue = 0
+                    },
+                    enabled = !calibrationActive
+                ) {
+                    Text(stringResource(R.string.wake_word_add_phrase))
+                }
+            }
+            Text(
+                stringResource(
+                    issue.takeIf { it != 0 } ?: R.string.wake_word_phrase_help
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (issue != 0) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -281,7 +361,7 @@ internal fun WakeWordSettingsSection() {
                             permission.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
-                    enabled = !busy,
+                    enabled = !busy && !calibrationActive,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
@@ -294,7 +374,7 @@ internal fun WakeWordSettingsSection() {
                 if (running) {
                     OutlinedButton(
                         onClick = { WakeWordService.stop(app) },
-                        enabled = !busy
+                        enabled = !busy && !calibrationActive
                     ) {
                         Text(stringResource(R.string.wake_word_stop))
                     }
@@ -409,6 +489,175 @@ internal fun WakeWordSettingsSection() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(stringResource(R.string.wake_word_test_feedback))
+            }
+        }
+        SettingsInsetDivider()
+        SettingsSwitchItem(
+            title = stringResource(R.string.wake_word_continuous_title),
+            subtitle = stringResource(R.string.wake_word_continuous_detail),
+            checked = continuousConversation,
+            onToggle = {
+                continuousConversation = !continuousConversation
+                saveFeedbackPreferences()
+            }
+        )
+        SettingsInsetDivider()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                stringResource(R.string.wake_word_calibration_title),
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Text(
+                stringResource(R.string.wake_word_calibration_detail),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val calibration = calibrationState
+            if (calibration != null) {
+                when (calibration.phase) {
+                    WakeCalibrationPhase.PREPARING -> Text(
+                        stringResource(R.string.wake_word_calibration_preparing),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    WakeCalibrationPhase.PROMPT, WakeCalibrationPhase.LISTENING -> {
+                        val promptText = if (calibration.phase == WakeCalibrationPhase.PROMPT) {
+                            stringResource(
+                                R.string.wake_word_calibration_prompt,
+                                calibration.trial,
+                                calibration.totalTrials,
+                                calibration.phrase
+                            )
+                        } else {
+                            stringResource(R.string.wake_word_calibration_listening)
+                        }
+                        Text(
+                            promptText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            stringResource(
+                                R.string.wake_word_calibration_counts,
+                                calibration.hits,
+                                calibration.misses
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    WakeCalibrationPhase.QUIET -> {
+                        Text(
+                            stringResource(R.string.wake_word_calibration_quiet),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            stringResource(
+                                R.string.wake_word_calibration_counts,
+                                calibration.hits,
+                                calibration.misses
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    WakeCalibrationPhase.FINISHED -> {
+                        Text(
+                            stringResource(
+                                R.string.wake_word_calibration_result,
+                                calibration.hits,
+                                calibration.totalTrials,
+                                calibration.misses,
+                                calibration.falseWakes
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        val adviceRes = when (calibration.advice) {
+                            WakeCalibrationAdvice.KEEP -> R.string.wake_word_calibration_advice_keep
+                            WakeCalibrationAdvice.RAISE_SMALL -> R.string.wake_word_calibration_advice_raise_small
+                            WakeCalibrationAdvice.RAISE_LARGE -> R.string.wake_word_calibration_advice_raise_large
+                            WakeCalibrationAdvice.LOWER_SMALL -> R.string.wake_word_calibration_advice_lower_small
+                            WakeCalibrationAdvice.MIXED -> R.string.wake_word_calibration_advice_mixed
+                            null -> R.string.wake_word_calibration_advice_keep
+                        }
+                        Text(
+                            stringResource(adviceRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val recommended = calibration.recommendedSensitivity
+                        if (recommended != null &&
+                            kotlin.math.abs(recommended - sensitivity) > 0.01f
+                        ) {
+                            val percent = ((recommended - WakeWordSettings.MIN_SENSITIVITY) /
+                                (WakeWordSettings.MAX_SENSITIVITY - WakeWordSettings.MIN_SENSITIVITY) *
+                                100f).roundToInt().coerceIn(0, 100)
+                            Button(
+                                onClick = {
+                                    sensitivity = recommended
+                                    applyAndStart(
+                                        sensitivityOverride = recommended,
+                                        enableAfter = WakeWordSettingsStore.read(app).enabled
+                                    )
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    stringResource(
+                                        R.string.wake_word_calibration_apply,
+                                        percent
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    WakeCalibrationPhase.CANCELLED -> Text(
+                        stringResource(R.string.wake_word_calibration_cancelled),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    WakeCalibrationPhase.ERROR -> Text(
+                        stringResource(R.string.wake_word_calibration_error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+            if (calibrationActive) {
+                OutlinedButton(
+                    onClick = { WakeWordService.stopCalibration(app) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.wake_word_calibration_stop))
+                }
+            } else {
+                Button(
+                    onClick = ::startCalibrationNow,
+                    enabled = hasPermission() && !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        stringResource(
+                            if (calibration?.phase == WakeCalibrationPhase.FINISHED) {
+                                R.string.wake_word_calibration_retry
+                            } else {
+                                R.string.wake_word_calibration_start
+                            }
+                        )
+                    )
+                }
+                if (!hasPermission()) {
+                    Text(
+                        stringResource(R.string.wake_word_permission_missing),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&

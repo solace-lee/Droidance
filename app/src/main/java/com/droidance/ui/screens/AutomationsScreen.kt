@@ -3,6 +3,10 @@
 
 package com.droidance.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.droidance.ui.components.droidanceFieldColors
 import com.droidance.ui.components.DroidanceDialog
 import com.droidance.ui.components.DroidanceDropdownMenu
@@ -22,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
 import com.droidance.R
 import com.droidance.automation.*
 import com.droidance.ui.components.FlatMarkdown
@@ -54,6 +60,7 @@ fun AutomationsScreen(
     val definitions by viewModel.definitions.collectAsStateWithLifecycle()
     val occurrences by viewModel.occurrences.collectAsStateWithLifecycle()
     val proactiveRules by viewModel.proactiveRules.collectAsStateWithLifecycle()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val generating by viewModel.isGeneratingDraft.collectAsStateWithLifecycle()
     val draftError by viewModel.draftError.collectAsStateWithLifecycle()
@@ -131,6 +138,15 @@ fun AutomationsScreen(
                         onGenerate = { viewModel.generateDraft(prompt) },
                         onManual = { viewModel.startManualDraft(prompt) })
                 }
+                if (suggestions.isNotEmpty()) {
+                    item(key = "automation-suggestions") {
+                        AutomationSuggestionsSection(
+                            suggestions = suggestions,
+                            onUse = viewModel::useSuggestion,
+                            onDismiss = viewModel::dismissSuggestion
+                        )
+                    }
+                }
                 item(key = "proactive-rules") {
                     ProactiveRulesSection(
                         rules = proactiveRules,
@@ -207,7 +223,8 @@ fun AutomationsScreen(
     if (proactiveEditor) {
         ProactiveRuleEditorDialog(
             onDismiss = { proactiveEditor = false },
-            onSave = { title, instruction, triggerType, packageFilter, keyword, exclude, autoRun ->
+            onSave = { title, instruction, triggerType, packageFilter, keyword, exclude, autoRun,
+                        networkName, deviceName, timeOfDay, batteryThreshold ->
                 viewModel.createProactiveRule(
                     title = title,
                     instruction = instruction,
@@ -215,11 +232,64 @@ fun AutomationsScreen(
                     packageFilter = packageFilter,
                     keyword = keyword,
                     excludeKeyword = exclude,
-                    autoRun = autoRun
+                    autoRun = autoRun,
+                    networkNameFilter = networkName,
+                    deviceNameFilter = deviceName,
+                    timeOfDay = timeOfDay,
+                    batteryThreshold = batteryThreshold
                 )
                 proactiveEditor = false
             }
         )
+    }
+}
+
+@Composable
+private fun AutomationSuggestionsSection(
+    suggestions: List<AutomationSuggestion>,
+    onUse: (AutomationSuggestion) -> Unit,
+    onDismiss: (String) -> Unit
+) {
+    Surface(
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = com.droidance.ui.components.droidanceCardBorder()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.automation_suggestion_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                stringResource(R.string.automation_suggestion_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            suggestions.forEachIndexed { index, suggestion ->
+                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(suggestion.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        stringResource(
+                            R.string.automation_suggestion_repeat,
+                            suggestion.occurrenceCount,
+                            suggestion.instruction.take(140)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { onDismiss(suggestion.id) }) {
+                            Text(stringResource(R.string.automation_suggestion_dismiss))
+                        }
+                        TextButton(onClick = { onUse(suggestion) }) {
+                            Text(stringResource(R.string.automation_suggestion_create))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -284,6 +354,26 @@ private fun ProactiveRulesSection(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (rule.networkNameFilter.isNotBlank()) Text(
+                                stringResource(R.string.proactive_rule_network, rule.networkNameFilter),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rule.deviceNameFilter.isNotBlank()) Text(
+                                stringResource(R.string.proactive_rule_device, rule.deviceNameFilter),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rule.timeOfDay.isNotBlank()) Text(
+                                stringResource(R.string.proactive_rule_time, rule.timeOfDay),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rule.triggerType == ProactiveTriggerType.BATTERY_LOW) Text(
+                                stringResource(R.string.proactive_rule_battery, rule.batteryThreshold),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             if (rule.autoRun) Text(
                                 stringResource(R.string.proactive_auto_run),
                                 style = MaterialTheme.typography.labelSmall,
@@ -323,7 +413,11 @@ private fun ProactiveRuleEditorDialog(
         String,
         String,
         String,
-        Boolean
+        Boolean,
+        String,
+        String,
+        String,
+        Int
     ) -> Unit
 ) {
     var title by rememberSaveable { mutableStateOf("") }
@@ -333,11 +427,29 @@ private fun ProactiveRuleEditorDialog(
     var keyword by rememberSaveable { mutableStateOf("") }
     var excludeKeyword by rememberSaveable { mutableStateOf("") }
     var autoRun by rememberSaveable { mutableStateOf(false) }
+    var networkName by rememberSaveable { mutableStateOf("") }
+    var deviceName by rememberSaveable { mutableStateOf("") }
+    var timeOfDay by rememberSaveable { mutableStateOf("08:00") }
+    var batteryThreshold by rememberSaveable { mutableStateOf("20") }
+    val context = LocalContext.current
+    var bluetoothGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> bluetoothGranted = granted }
+    val scheduleFieldsValid =
+        (triggerType != ProactiveTriggerType.TIME_DAILY || runCatching { java.time.LocalTime.parse(timeOfDay) }.isSuccess) &&
+            (triggerType != ProactiveTriggerType.BATTERY_LOW || batteryThreshold.toIntOrNull() in 1..100)
     DroidanceDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.proactive_add),
         confirmLabel = stringResource(R.string.automation_save),
-        confirmEnabled = title.isNotBlank() && instruction.isNotBlank(),
+        confirmEnabled = title.isNotBlank() && instruction.isNotBlank() && scheduleFieldsValid,
         onConfirm = {
             onSave(
                 title,
@@ -346,7 +458,11 @@ private fun ProactiveRuleEditorDialog(
                 packageFilter,
                 keyword,
                 excludeKeyword,
-                autoRun
+                autoRun,
+                networkName,
+                deviceName,
+                timeOfDay,
+                batteryThreshold.toIntOrNull()?.coerceIn(1, 100) ?: 20
             )
         },
         dismissLabel = stringResource(R.string.common_cancel)
@@ -416,6 +532,80 @@ private fun ProactiveRuleEditorDialog(
                 colors = droidanceFieldColors()
             )
         }
+        if (triggerType == ProactiveTriggerType.APP_FOREGROUND) {
+            OutlinedTextField(
+                value = packageFilter,
+                onValueChange = { packageFilter = it.take(160) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_package_filter)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+        }
+        if (triggerType == ProactiveTriggerType.WIFI_CONNECTED ||
+            triggerType == ProactiveTriggerType.WIFI_DISCONNECTED
+        ) {
+            OutlinedTextField(
+                value = networkName,
+                onValueChange = { networkName = it.take(120) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_network_filter)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+        }
+        if (triggerType == ProactiveTriggerType.BLUETOOTH_CONNECTED ||
+            triggerType == ProactiveTriggerType.BLUETOOTH_DISCONNECTED
+        ) {
+            OutlinedTextField(
+                value = deviceName,
+                onValueChange = { deviceName = it.take(120) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_device_filter)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !bluetoothGranted) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.proactive_bluetooth_permission_hint),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = {
+                        bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    }) {
+                        Text(stringResource(R.string.proactive_bluetooth_permission_grant))
+                    }
+                }
+            }
+        }
+        if (triggerType == ProactiveTriggerType.TIME_DAILY) {
+            OutlinedTextField(
+                value = timeOfDay,
+                onValueChange = { timeOfDay = it.take(5) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_time_of_day)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+        }
+        if (triggerType == ProactiveTriggerType.BATTERY_LOW) {
+            OutlinedTextField(
+                value = batteryThreshold,
+                onValueChange = { batteryThreshold = it.filter(Char::isDigit).take(3) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.proactive_battery_threshold)) },
+                singleLine = true,
+                shape = AppShapes.Control,
+                colors = droidanceFieldColors()
+            )
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.proactive_auto_run), style = MaterialTheme.typography.bodyMedium)
@@ -434,6 +624,14 @@ private fun proactiveTriggerLabel(type: ProactiveTriggerType): Int = when (type)
     ProactiveTriggerType.NOTIFICATION -> R.string.proactive_trigger_notification
     ProactiveTriggerType.CHARGING_CONNECTED -> R.string.proactive_trigger_charging_connected
     ProactiveTriggerType.CHARGING_DISCONNECTED -> R.string.proactive_trigger_charging_disconnected
+    ProactiveTriggerType.WIFI_CONNECTED -> R.string.proactive_trigger_wifi_connected
+    ProactiveTriggerType.WIFI_DISCONNECTED -> R.string.proactive_trigger_wifi_disconnected
+    ProactiveTriggerType.BLUETOOTH_CONNECTED -> R.string.proactive_trigger_bluetooth_connected
+    ProactiveTriggerType.BLUETOOTH_DISCONNECTED -> R.string.proactive_trigger_bluetooth_disconnected
+    ProactiveTriggerType.TIME_DAILY -> R.string.proactive_trigger_time_daily
+    ProactiveTriggerType.BATTERY_LOW -> R.string.proactive_trigger_battery_low
+    ProactiveTriggerType.BATTERY_CHARGED -> R.string.proactive_trigger_battery_charged
+    ProactiveTriggerType.APP_FOREGROUND -> R.string.proactive_trigger_app_foreground
 }
 
 @Composable

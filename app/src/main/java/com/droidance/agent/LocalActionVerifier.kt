@@ -341,7 +341,8 @@ class LocalActionVerifier @Inject constructor(
                 (before?.textFingerprint != null && after?.textFingerprint != null),
             goalProgress = progress == ProgressState.GOAL_PROGRESS,
             screenSemanticState = after?.semanticState,
-            visualFingerprint = after?.visualFingerprint
+            visualFingerprint = after?.visualFingerprint,
+            semanticVerification = verifySemantic(toolName, arguments, before, after)
         )
         synchronized(lock) {
             events.addLast(result)
@@ -349,6 +350,34 @@ class LocalActionVerifier @Inject constructor(
         }
         return result
     }
+
+    private fun verifySemantic(
+        toolName: String,
+        arguments: String,
+        before: ObservationLite?,
+        after: ObservationLite?
+    ): String {
+        val expectation = ActionExpectationInferer.infer(toolName, arguments)
+        val semantic = SemanticActionVerifier.verify(
+            expectation = expectation,
+            before = before?.toVerificationObservation(),
+            after = after?.toVerificationObservation()
+        )
+        return semantic.toLine()
+    }
+
+    private fun ObservationLite.toVerificationObservation(): VerificationObservation =
+        VerificationObservation(
+            packageName = foregroundPackage,
+            text = textFingerprint?.let { (it.topTexts + it.bottomTexts).joinToString("\n") }.orEmpty(),
+            contentSignature = listOfNotNull(
+                screenHash?.toString(),
+                visualFingerprint?.toString(),
+                semanticState?.pageKey,
+                textFingerprint?.allTextHash?.toString()
+            ).joinToString("|"),
+            observationId = observationId
+        )
 
     /**
      * Promote a local visual comparison with a stronger tool-level receipt. This updates the same

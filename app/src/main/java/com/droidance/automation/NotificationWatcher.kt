@@ -4,6 +4,10 @@
 package com.droidance.automation
 
 import android.app.ActivityOptions
+import android.app.Notification
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -42,19 +46,43 @@ class NotificationWatcher : NotificationListenerService() {
         val extras = notification.extras
         val info = NotificationInfo(
             packageName = sbn.packageName,
-            appName = extras.getString("android.title.big")
-                ?: extras.getString("android.title")
-                ?: sbn.packageName,
+            appName = appLabel(sbn.packageName),
             title = extras.getCharSequence("android.title")?.toString() ?: "",
             content = extras.getCharSequence("android.text")?.toString() ?: "",
             timestamp = sbn.postTime,
-            key = sbn.key
+            key = sbn.key,
+            canReply = canReply(notification)
         )
 
         Log.d(TAG, "Notification received; package=${info.packageName}")
 
         // 发射通知事件
         _notificationFlow.tryEmit(info)
+
+        if (sbn.packageName != packageName && (info.title.isNotBlank() || info.content.isNotBlank())) {
+            sendBroadcast(
+                Intent(this, ProactiveEventReceiver::class.java)
+                    .setAction(ProactiveEventReceiver.ACTION_NOTIFICATION)
+                    .putExtra(ProactiveEventReceiver.EXTRA_PACKAGE_NAME, info.packageName)
+                    .putExtra(ProactiveEventReceiver.EXTRA_TITLE, info.title)
+                    .putExtra(ProactiveEventReceiver.EXTRA_CONTENT, info.content)
+                    .putExtra(ProactiveEventReceiver.EXTRA_KEY, info.key)
+                    .putExtra(ProactiveEventReceiver.EXTRA_TIMESTAMP, info.timestamp)
+            )
+        }
+
+        if (sbn.packageName != packageName && shouldAlert(notification) &&
+            (info.title.isNotBlank() || info.content.isNotBlank())
+        ) {
+            sendBroadcast(
+                Intent(this, com.droidance.notifications.NotificationAlertReceiver::class.java)
+                    .setAction(com.droidance.notifications.NotificationAlertReceiver.ACTION_NOTIFICATION_ALERT)
+                    .putExtra(com.droidance.notifications.NotificationAlertReceiver.EXTRA_TITLE, info.title)
+                    .putExtra(com.droidance.notifications.NotificationAlertReceiver.EXTRA_CONTENT, info.content)
+                    .putExtra(com.droidance.notifications.NotificationAlertReceiver.EXTRA_APP, info.appName)
+                    .putExtra(com.droidance.notifications.NotificationAlertReceiver.EXTRA_KEY, info.key)
+            )
+        }
 
     }
 
@@ -107,6 +135,33 @@ class NotificationWatcher : NotificationListenerService() {
         }
     }
 
+    /** Sends a direct reply through the notification's RemoteInput action when supported. */
+    fun replyToNotification(key: String, reply: String): Boolean {
+        if (reply.isBlank()) return false
+        return try {
+            val sbn = activeNotifications?.firstOrNull { it.key == key } ?: return false
+            val action = sbn.notification.actions?.firstOrNull { candidate ->
+                candidate.remoteInputs?.any { it.allowFreeFormInput } == true
+            } ?: return false
+            val allInputs = action.remoteInputs ?: return false
+            val freeForm = allInputs.filter { it.allowFreeFormInput }
+            if (freeForm.isEmpty()) return false
+            val results = Bundle().apply {
+                freeForm.forEach { input ->
+                    putCharSequence(input.resultKey, reply.trim().take(2_000))
+                }
+            }
+            val intent = Intent()
+            @Suppress("DEPRECATION")
+            RemoteInput.addResultsToIntent(allInputs, intent, results)
+            action.actionIntent.send(this, 0, intent)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Notification reply failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
     /**
      * 读取当前所有活跃通知
      */
@@ -116,18 +171,42 @@ class NotificationWatcher : NotificationListenerService() {
                 val extras = sbn.notification.extras
                 NotificationInfo(
                     packageName = sbn.packageName,
-                    appName = extras.getCharSequence("android.title")?.toString() ?: sbn.packageName,
+                    appName = appLabel(sbn.packageName),
                     title = extras.getCharSequence("android.title")?.toString() ?: "",
                     content = extras.getCharSequence("android.text")?.toString() ?: "",
                     timestamp = sbn.postTime,
-                    key = sbn.key
+                    key = sbn.key,
+                    canReply = canReply(sbn.notification)
                 )
-            } ?: emptyList()
+            }?.filter { it.title.isNotBlank() || it.content.isNotBlank() }
+                ?.sortedByDescending { it.timestamp }
+                ?: emptyList()
         } catch (e: Exception) {
             Log.e(TAG, "Notification read failed: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
+
+    private fun canReply(notification: Notification): Boolean =
+        notification.actions?.any { action ->
+            action.remoteInputs?.any { it.allowFreeFormInput } == true
+        } == true
+
+    private fun shouldAlert(notification: Notification): Boolean {
+        if (notification.flags and (Notification.FLAG_GROUP_SUMMARY or
+                Notification.FLAG_ONGOING_EVENT) != 0
+        ) return false
+        return canReply(notification) || notification.category in setOf(
+            Notification.CATEGORY_MESSAGE,
+            Notification.CATEGORY_EMAIL,
+            Notification.CATEGORY_SOCIAL
+        )
+    }
+
+    private fun appLabel(packageName: String): String = runCatching {
+        val info = packageManager.getApplicationInfo(packageName, 0)
+        packageManager.getApplicationLabel(info).toString()
+    }.getOrNull()?.takeIf(String::isNotBlank) ?: packageName
 }
 
 /**
@@ -140,5 +219,6 @@ data class NotificationInfo(
     val title: String,         // 通知标题
     val content: String,       // 通知内容
     val timestamp: Long,       // 通知时间
-    val key: String            // 通知唯一标识
+    val key: String,           // 通知唯一标识
+    val canReply: Boolean = false
 )

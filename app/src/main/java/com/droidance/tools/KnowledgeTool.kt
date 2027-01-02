@@ -15,9 +15,14 @@ import com.droidance.core.knowledge.device.DeviceKnowledgeContacts
 import com.droidance.core.knowledge.device.DeviceKnowledgeKind
 import com.droidance.core.knowledge.device.DeviceKnowledgeRecord
 import com.droidance.core.knowledge.device.DeviceKnowledgeStatus
+import com.droidance.core.knowledge.memory.PersonalMemoryItem
+import com.droidance.core.knowledge.memory.PersonalMemoryRejectedException
+import com.droidance.core.knowledge.memory.PersonalMemoryScope
 import com.droidance.core.model.llm.models.ToolDefinition
 import com.droidance.core.model.llm.models.ToolParameter
 import com.droidance.knowledge.LocalDeviceKnowledgeRepository
+import com.droidance.knowledge.AppAdapterRepository
+import com.droidance.memory.PersonalMemoryStore
 import com.droidance.voicecontacts.LocalVoiceContactRepository
 import com.droidance.voicecontacts.VoiceContactImportMode
 import com.droidance.voicecontacts.VoiceContactLimits
@@ -45,6 +50,8 @@ import kotlinx.serialization.json.put
 class KnowledgeTool(
     private val repository: LocalDeviceKnowledgeRepository,
     private val voiceContacts: LocalVoiceContactRepository,
+    private val personalMemory: PersonalMemoryStore,
+    private val appAdapters: AppAdapterRepository,
     private val description: String,
     private val queryContent: suspend (String) -> ToolExecutionResult,
     private val scope: () -> TurnEventScope,
@@ -66,10 +73,33 @@ class KnowledgeTool(
                     enumValues = listOf(
                         "search", "list", "upsert", "verify", "archive", "import_contacts",
                         "import_voice_contacts", "resolve_voice_contact",
-                        "record_voice_correction", "voice_contacts_status"
+                        "record_voice_correction", "voice_contacts_status",
+                        "memory_upsert", "memory_list", "memory_search", "memory_delete", "memory_forget",
+                        "app_adapter"
                     )
                 ),
                 "query" to ToolParameter("string", "Search query for op=search.", false),
+                "content" to ToolParameter(
+                    "string",
+                    "Memory content for op=memory_upsert. Never store credentials, tokens, passwords or verification codes.",
+                    false
+                ),
+                "memory_scope" to ToolParameter(
+                    "string",
+                    "Personal memory scope for memory operations.",
+                    false,
+                    enumValues = listOf("global", "contact", "app")
+                ),
+                "memory_target" to ToolParameter(
+                    "string",
+                    "Contact name/number or Android package name for scoped personal memory.",
+                    false
+                ),
+                "expires_in_days" to ToolParameter(
+                    "integer",
+                    "Optional expiry in days for memory_upsert (1-3650).",
+                    false
+                ),
                 "path" to ToolParameter(
                     "string",
                     "Absolute local path to a JSON voice-contact dictionary for op=import_voice_contacts.",
@@ -158,6 +188,12 @@ class KnowledgeTool(
                 "resolve_voice_contact" -> resolveVoiceContact(input)
                 "record_voice_correction" -> recordVoiceCorrection(input)
                 "voice_contacts_status" -> voiceContactsStatus()
+                "memory_upsert" -> upsertPersonalMemory(input)
+                "memory_list" -> listPersonalMemory(input)
+                "memory_search" -> searchPersonalMemory(input)
+                "memory_delete" -> deletePersonalMemory(input)
+                "memory_forget" -> forgetPersonalMemory(input)
+                "app_adapter" -> appAdapter(input)
                 else -> ToolProtocolResult.invalidArgument("op", "unsupported_operation", operation)
             }
         } catch (cancelled: CancellationException) {
@@ -479,6 +515,138 @@ class KnowledgeTool(
             put("stats", voiceContactSummaryJson(summary))
         }
         return success(payload)
+    }
+
+    private fun upsertPersonalMemory(input: JsonObject): ToolExecutionResult {
+        val content = input.text("content") ?: input.text("summary")
+            ?: return ToolProtocolResult.missingArgument("content")
+        val scope = when (val raw = input.text("memory_scope")?.lowercase()) {
+            null, "global" -> PersonalMemoryScope.GLOBAL
+            "contact" -> PersonalMemoryScope.CONTACT
+            "app" -> PersonalMemoryScope.APP
+            else -> return ToolProtocolResult.invalidArgument("memory_scope", "unsupported_value", raw)
+        }
+        val target = input.text("memory_target").orEmpty()
+        val expiresInDays = input.int("expires_in_days")
+        if (expiresInDays != null && expiresInDays !in 1..3_650) {
+            return ToolProtocolResult.invalidArgument("expires_in_days", "outside_range")
+        }
+        val now = System.currentTimeMillis()
+        val item = try {
+            personalMemory.upsert(
+                content = content,
+                scope = scope,
+                target = target,
+                source = "agent",
+                expiresAtMs = expiresInDays?.let { now + it * 86_400_000L },
+                nowMs = now
+            )
+        } catch (error: PersonalMemoryRejectedException) {
+            return ToolProtocolResult.notExecuted(error.reason, retryable = false)
+        } catch (error: IllegalArgumentException) {
+            return ToolProtocolResult.invalidArgument("memory", error.message.orEmpty())
+        }
+        return success(buildJsonObject {
+            put("operation", "memory_upsert")
+            put("store", "personal_memory")
+            put("persistence_confirmed", true)
+            put("item", personalMemoryJson(item))
+        }, changed = true)
+    }
+
+    private fun listPersonalMemory(input: JsonObject): ToolExecutionResult {
+        val limit = (input.int("limit") ?: 50).coerceIn(1, 200)
+        val scope = input.text("memory_scope")?.lowercase()?.let { raw ->
+            when (raw) {
+                "global" -> PersonalMemoryScope.GLOBAL
+                "contact" -> PersonalMemoryScope.CONTACT
+                "app" -> PersonalMemoryScope.APP
+                else -> return ToolProtocolResult.invalidArgument("memory_scope", "unsupported_value", raw)
+            }
+        }
+        val items = personalMemory.items().filter { scope == null || it.scope == scope }.take(limit)
+        return success(buildJsonObject {
+            put("operation", "memory_list")
+            put("store", "personal_memory")
+            put("count", items.size)
+            put("items", JsonArray(items.map(::personalMemoryJson)))
+        })
+    }
+
+    private fun searchPersonalMemory(input: JsonObject): ToolExecutionResult {
+        val query = input.text("query") ?: return ToolProtocolResult.missingArgument("query")
+        val limit = (input.int("limit") ?: 8).coerceIn(1, 20)
+        val hits = personalMemory.select(query, limit = limit)
+        return success(buildJsonObject {
+            put("operation", "memory_search")
+            put("store", "personal_memory")
+            put("count", hits.size)
+            put("items", JsonArray(hits.map { hit ->
+                buildJsonObject {
+                    put("score", hit.score)
+                    put("item", personalMemoryJson(hit.item))
+                }
+            }))
+        })
+    }
+
+    private fun deletePersonalMemory(input: JsonObject): ToolExecutionResult {
+        val id = input.text("id") ?: input.text("memory_id")
+            ?: return ToolProtocolResult.missingArgument("id")
+        val deleted = personalMemory.delete(id)
+        return success(buildJsonObject {
+            put("operation", "memory_delete")
+            put("store", "personal_memory")
+            put("id", id)
+            put("deleted", deleted)
+        }, changed = deleted)
+    }
+
+    private fun forgetPersonalMemory(input: JsonObject): ToolExecutionResult {
+        val query = input.text("query") ?: return ToolProtocolResult.missingArgument("query")
+        val removed = personalMemory.forget(query)
+        return success(buildJsonObject {
+            put("operation", "memory_forget")
+            put("store", "personal_memory")
+            put("query", query)
+            put("removed", removed)
+        }, changed = removed > 0)
+    }
+
+    private fun appAdapter(input: JsonObject): ToolExecutionResult {
+        val packageName = input.text("package_name")
+        val query = input.text("query").orEmpty()
+        val matches = appAdapters.resolve(packageName, query).take(3)
+        val payload = buildJsonObject {
+            put("operation", "app_adapter")
+            put("store", "builtin_app_adapters")
+            put("count", matches.size)
+            put("matches", buildJsonArray {
+                matches.forEach { match ->
+                    add(buildJsonObject {
+                        put("id", match.adapter.id)
+                        put("app_name", match.adapter.appName)
+                        put("package_name", match.packageName)
+                        put("freshness", match.freshness.name.lowercase())
+                        match.installedVersion?.let { put("installed_version", it) }
+                        put("matched_page", match.matchedPage?.id)
+                        put("context", com.droidance.core.knowledge.device.AppAdapterRegistry.render(match))
+                    })
+                }
+            })
+        }
+        return success(payload)
+    }
+
+    private fun personalMemoryJson(item: PersonalMemoryItem): JsonObject = buildJsonObject {
+        put("id", item.id)
+        put("content", item.content)
+        put("scope", item.scope.name.lowercase())
+        put("target", item.target)
+        put("source", item.source)
+        put("created_at_ms", item.createdAtMs)
+        put("updated_at_ms", item.updatedAtMs)
+        item.expiresAtMs?.let { put("expires_at_ms", it) }
     }
 
     private fun voiceContactSummaryJson(summary: VoiceContactSummary): JsonObject = buildJsonObject {

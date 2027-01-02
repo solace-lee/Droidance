@@ -41,9 +41,12 @@ class ProactiveTool @Inject constructor(
         description = """
 Manage opt-in proactive triggers. Use list to inspect rules, create to add a rule, update to change one,
 delete to remove it, set_enabled to pause/resume it, and run_now to enqueue a manual trial. trigger_type is
-notification, charging_connected or charging_disconnected. For notification rules, package_filter matches
-an Android package or visible app label; every whitespace-separated keyword must appear in the notification
-title/body and exclude_keyword rejects matching notifications. auto_run defaults to false, which only posts
+notification, charging_connected, charging_disconnected, wifi_connected, wifi_disconnected,
+bluetooth_connected, bluetooth_disconnected, time_daily, battery_low, battery_charged or app_foreground.
+For notification rules, package_filter matches an Android package or visible app label; every whitespace-separated
+keyword must appear in the notification title/body and exclude_keyword rejects matching notifications.
+wifi filters use network_name, Bluetooth filters use device_name, time_daily uses time_of_day (HH:mm),
+battery_low uses battery_threshold, and app_foreground uses package_filter. auto_run defaults to false, which only posts
 a suggestion notification the user must tap. Set auto_run=true only when the user explicitly requests
 automatic execution. Never configure an automatic rule that sends messages, pays, deletes data or performs
 another irreversible action without an explicit confirmation boundary.
@@ -66,11 +69,19 @@ another irreversible action without an explicit confirmation boundary.
                 "string",
                 "Event that activates the rule.",
                 false,
-                enumValues = listOf("notification", "charging_connected", "charging_disconnected")
+                enumValues = listOf(
+                    "notification", "charging_connected", "charging_disconnected",
+                    "wifi_connected", "wifi_disconnected", "bluetooth_connected", "bluetooth_disconnected",
+                    "time_daily", "battery_low", "battery_charged", "app_foreground"
+                )
             ),
             "package_filter" to ToolParameter("string", "Optional Android package or app label filter.", false),
             "keyword" to ToolParameter("string", "Required notification words; whitespace-separated terms must all match.", false),
             "exclude_keyword" to ToolParameter("string", "Notification words that suppress the rule.", false),
+            "network_name" to ToolParameter("string", "Optional WiFi SSID substring filter.", false),
+            "device_name" to ToolParameter("string", "Optional Bluetooth device name substring filter.", false),
+            "time_of_day" to ToolParameter("string", "Daily trigger time in HH:mm local time.", false),
+            "battery_threshold" to ToolParameter("integer", "Battery percentage threshold for battery_low (1-100).", false),
             "auto_run" to ToolParameter("boolean", "Run automatically instead of posting a suggestion. Default false.", false),
             "enabled" to ToolParameter("boolean", "Whether the rule is active.", false)
         )
@@ -99,6 +110,16 @@ another irreversible action without an explicit confirmation boundary.
                     ?: return ToolProtocolResult.invalidArgument(
                         "trigger_type", "expected_supported_trigger", triggerRaw
                     )
+                val networkName = input.string("network_name").orEmpty()
+                val deviceName = input.string("device_name").orEmpty()
+                val timeOfDay = input.string("time_of_day").orEmpty()
+                val batteryThreshold = input.integer("battery_threshold") ?: 20
+                if (trigger == ProactiveTriggerType.TIME_DAILY &&
+                    runCatching { java.time.LocalTime.parse(timeOfDay) }.isFailure
+                ) return ToolProtocolResult.invalidArgument("time_of_day", "expected_HH_mm", timeOfDay)
+                if (batteryThreshold !in 1..100) {
+                    return ToolProtocolResult.invalidArgument("battery_threshold", "outside_range")
+                }
                 val now = System.currentTimeMillis()
                 val rule = ProactiveRule(
                     title = title,
@@ -107,6 +128,10 @@ another irreversible action without an explicit confirmation boundary.
                     packageFilter = input.string("package_filter").orEmpty(),
                     keyword = input.string("keyword").orEmpty(),
                     excludeKeyword = input.string("exclude_keyword").orEmpty(),
+                    networkNameFilter = networkName,
+                    deviceNameFilter = deviceName,
+                    timeOfDay = timeOfDay,
+                    batteryThreshold = batteryThreshold,
                     autoRun = input.boolean("auto_run") ?: false,
                     enabled = input.boolean("enabled") ?: true,
                     createdAtMs = now,
@@ -124,6 +149,14 @@ another irreversible action without an explicit confirmation boundary.
                         "trigger_type", "expected_supported_trigger", triggerRaw
                     )
                 }
+                val timeOfDay = input.string("time_of_day") ?: current.timeOfDay
+                val batteryThreshold = input.integer("battery_threshold") ?: current.batteryThreshold
+                if (trigger == ProactiveTriggerType.TIME_DAILY &&
+                    runCatching { java.time.LocalTime.parse(timeOfDay) }.isFailure
+                ) return ToolProtocolResult.invalidArgument("time_of_day", "expected_HH_mm", timeOfDay)
+                if (batteryThreshold !in 1..100) {
+                    return ToolProtocolResult.invalidArgument("battery_threshold", "outside_range")
+                }
                 val updated = current.copy(
                     title = input.string("title")?.trim() ?: current.title,
                     instruction = input.string("instruction")?.trim() ?: current.instruction,
@@ -131,6 +164,10 @@ another irreversible action without an explicit confirmation boundary.
                     packageFilter = input.string("package_filter") ?: current.packageFilter,
                     keyword = input.string("keyword") ?: current.keyword,
                     excludeKeyword = input.string("exclude_keyword") ?: current.excludeKeyword,
+                    networkNameFilter = input.string("network_name") ?: current.networkNameFilter,
+                    deviceNameFilter = input.string("device_name") ?: current.deviceNameFilter,
+                    timeOfDay = timeOfDay,
+                    batteryThreshold = batteryThreshold,
                     autoRun = input.boolean("auto_run") ?: current.autoRun,
                     enabled = input.boolean("enabled") ?: current.enabled,
                     updatedAtMs = System.currentTimeMillis()
@@ -168,6 +205,14 @@ another irreversible action without an explicit confirmation boundary.
         "notification" -> ProactiveTriggerType.NOTIFICATION
         "charging_connected" -> ProactiveTriggerType.CHARGING_CONNECTED
         "charging_disconnected" -> ProactiveTriggerType.CHARGING_DISCONNECTED
+        "wifi_connected" -> ProactiveTriggerType.WIFI_CONNECTED
+        "wifi_disconnected" -> ProactiveTriggerType.WIFI_DISCONNECTED
+        "bluetooth_connected" -> ProactiveTriggerType.BLUETOOTH_CONNECTED
+        "bluetooth_disconnected" -> ProactiveTriggerType.BLUETOOTH_DISCONNECTED
+        "time_daily" -> ProactiveTriggerType.TIME_DAILY
+        "battery_low" -> ProactiveTriggerType.BATTERY_LOW
+        "battery_charged" -> ProactiveTriggerType.BATTERY_CHARGED
+        "app_foreground" -> ProactiveTriggerType.APP_FOREGROUND
         else -> null
     }
 
@@ -176,4 +221,7 @@ another irreversible action without an explicit confirmation boundary.
 
     private fun JsonObject.boolean(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+
+    private fun JsonObject.integer(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.contentOrNull?.toIntOrNull()
 }

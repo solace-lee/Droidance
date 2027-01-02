@@ -111,6 +111,13 @@ import com.droidance.privacy.AppPrivacyMode
 import com.droidance.privacy.AppPrivacyPolicy
 import com.droidance.remote.RemoteTaskProtocol
 import com.droidance.remote.RemoteWorkerConfig
+import com.droidance.automation.NotificationInfo
+import com.droidance.notifications.NotificationDigestError
+import com.droidance.notifications.NotificationDigestUiState
+import com.droidance.notifications.NotificationDigestViewModel
+import com.droidance.notifications.NotificationAlertSettings
+import com.droidance.notifications.NotificationAlertSettingsStore
+import com.droidance.notifications.formatMinutesOfDay
 import com.droidance.config.ModelCostSummary
 import com.droidance.config.ModelFallbackChain
 import com.droidance.config.ModelPerformanceRow
@@ -146,11 +153,19 @@ import kotlinx.serialization.json.JsonObject
 fun WorkbenchScreen(
     onNavigateBack: () -> Unit,
     onOpenConversation: (String, String?) -> Unit = { _, _ -> },
+    initialTab: WorkbenchTab? = null,
+    onInitialTabApplied: () -> Unit = {},
     viewModel: WorkbenchViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val taskDashboard by viewModel.taskDashboard.collectAsStateWithLifecycle()
     val modelCost by viewModel.modelCost.collectAsStateWithLifecycle()
+    LaunchedEffect(initialTab) {
+        if (initialTab != null) {
+            viewModel.selectTab(initialTab)
+            onInitialTabApplied()
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     var confirmRefresh by remember { mutableStateOf(false) }
@@ -239,6 +254,7 @@ fun WorkbenchScreen(
             } else {
                 when (state.tab) {
                     WorkbenchTab.TASKS -> TaskWorkbenchTab(taskDashboard, onOpenConversation)
+                    WorkbenchTab.NOTIFICATIONS -> NotificationDigestWorkbenchTab()
                     WorkbenchTab.CODE -> CodeWorkbenchTab(state.code, viewModel)
                     WorkbenchTab.KNOWLEDGE -> KnowledgeWorkbenchTab(state, viewModel, onOpenConversation)
                     WorkbenchTab.EVALUATION -> EvaluationWorkbenchTab(state, viewModel)
@@ -258,6 +274,7 @@ private fun WorkbenchTabs(
 ) {
     val labels = listOf(
         R.string.workbench_tab_tasks,
+        R.string.workbench_tab_notifications,
         R.string.workbench_tab_code,
         R.string.workbench_tab_knowledge,
         R.string.workbench_tab_eval,
@@ -514,6 +531,720 @@ private fun compactDuration(ms: Long): String = when {
     ms < 60_000L -> String.format(Locale.US, "%.1fs", ms / 1_000.0)
     else -> "${ms / 60_000L}m"
 }
+
+@Composable
+private fun NotificationDigestWorkbenchTab(
+    viewModel: NotificationDigestViewModel = hiltViewModel()
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var pendingSendKey by remember { mutableStateOf<String?>(null) }
+    var alertSettings by remember { mutableStateOf(NotificationAlertSettingsStore.read(context)) }
+    var alertExpanded by remember { mutableStateOf(false) }
+    var importantText by remember {
+        mutableStateOf(alertSettings.importantContacts.joinToString(", "))
+    }
+    fun updateAlertSettings(updated: NotificationAlertSettings) {
+        alertSettings = updated
+        NotificationAlertSettingsStore.save(context, updated)
+    }
+    val accessLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { viewModel.refresh() }
+    LaunchedEffect(Unit) { viewModel.refresh() }
+
+    fun openNotificationAccess() {
+        val intent = android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        runCatching { accessLauncher.launch(intent) }.onFailure {
+            runCatching {
+                accessLauncher.launch(
+                    android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
+                )
+            }
+        }
+    }
+
+    if (state.loading && state.items.isEmpty() && state.available) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                NotificationAlertSettingsCard(
+                    settings = alertSettings,
+                    expanded = alertExpanded,
+                    onExpandedChange = { alertExpanded = it },
+                    importantText = importantText,
+                    onImportantTextChange = { value ->
+                        importantText = value
+                        updateAlertSettings(
+                            alertSettings.copy(
+                                importantContacts = value
+                                    .split(',', '，', '\n')
+                                    .map(String::trim)
+                                    .filter(String::isNotBlank)
+                                    .distinct()
+                            )
+                        )
+                    },
+                    onUpdate = ::updateAlertSettings,
+                    onPickStart = {
+                        android.app.TimePickerDialog(
+                            context,
+                            { _, hour, minute ->
+                                updateAlertSettings(
+                                    alertSettings.copy(quietStartMinutes = hour * 60 + minute)
+                                )
+                            },
+                            alertSettings.quietStartMinutes / 60,
+                            alertSettings.quietStartMinutes % 60,
+                            true
+                        ).show()
+                    },
+                    onPickEnd = {
+                        android.app.TimePickerDialog(
+                            context,
+                            { _, hour, minute ->
+                                updateAlertSettings(
+                                    alertSettings.copy(quietEndMinutes = hour * 60 + minute)
+                                )
+                            },
+                            alertSettings.quietEndMinutes / 60,
+                            alertSettings.quietEndMinutes % 60,
+                            true
+                        ).show()
+                    }
+                )
+            }
+            if (!state.available) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShapes.Card,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = droidanceCardBorder()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    if (state.loadFailed) R.string.notification_digest_unavailable_title
+                                    else R.string.notification_digest_access_title
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    if (state.loadFailed) R.string.notification_digest_unavailable_body
+                                    else R.string.notification_digest_access_body
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = ::openNotificationAccess,
+                                shape = AppShapes.Control
+                            ) {
+                                Text(
+                                    androidx.compose.ui.res.stringResource(
+                                        R.string.notification_digest_grant_access
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.notification_digest_count,
+                                state.items.size
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = viewModel::refresh, enabled = !state.loading) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_refresh
+                                )
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = viewModel::selectAll,
+                            enabled = state.items.isNotEmpty() && state.selectedKeys.size < state.items.size
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_select_all
+                                )
+                            )
+                        }
+                        TextButton(
+                            onClick = viewModel::clearSelection,
+                            enabled = state.selectedKeys.isNotEmpty()
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_clear_selection
+                                )
+                            )
+                        }
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.notification_digest_selected,
+                                state.selectedKeys.size,
+                                state.items.size
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                item {
+                    Button(
+                        onClick = viewModel::summarizeSelected,
+                        enabled = !state.summarizing && state.selectedKeys.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = AppShapes.Control
+                    ) {
+                        if (state.summarizing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_summarizing
+                                )
+                            )
+                        } else {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_summarize,
+                                    state.selectedKeys.size
+                                )
+                            )
+                        }
+                    }
+                }
+                state.summaryError?.let { error ->
+                    item {
+                        Text(
+                            notificationDigestErrorText(error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                if (state.summary.isNotBlank()) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = AppShapes.Card,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = droidanceCardBorder()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        androidx.compose.ui.res.stringResource(
+                                            R.string.notification_digest_summary_title
+                                        ),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = viewModel::clearSummary) {
+                                        Text(
+                                            androidx.compose.ui.res.stringResource(
+                                                R.string.notification_digest_clear_summary
+                                            )
+                                        )
+                                    }
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        state.summary,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (state.items.isEmpty()) {
+                    item {
+                        EmptyWorkbenchState(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.notification_digest_empty
+                            )
+                        )
+                    }
+                } else {
+                    items(state.items, key = { it.key }) { item ->
+                        NotificationDigestCard(
+                            item = item,
+                            state = state,
+                            viewModel = viewModel,
+                            onConfirmSend = { pendingSendKey = it }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingSendKey?.let { key ->
+        val item = state.items.firstOrNull { it.key == key }
+        val draft = state.replyDrafts[key].orEmpty()
+        if (item != null) {
+            DroidanceDialog(
+                onDismissRequest = { pendingSendKey = null },
+                title = androidx.compose.ui.res.stringResource(
+                    R.string.notification_digest_send_dialog_title
+                ),
+                text = androidx.compose.ui.res.stringResource(
+                    R.string.notification_digest_send_dialog_body,
+                    item.appName,
+                    item.title.ifBlank { item.appName },
+                    draft
+                ),
+                confirmLabel = androidx.compose.ui.res.stringResource(
+                    R.string.notification_digest_confirm_send
+                ),
+                onConfirm = {
+                    pendingSendKey = null
+                    viewModel.sendReply(key)
+                },
+                confirmEnabled = draft.isNotBlank() && state.replyBusyKey == null,
+                dismissLabel = androidx.compose.ui.res.stringResource(R.string.common_cancel),
+                onDismiss = { pendingSendKey = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationAlertSettingsCard(
+    settings: NotificationAlertSettings,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    importantText: String,
+    onImportantTextChange: (String) -> Unit,
+    onUpdate: (NotificationAlertSettings) -> Unit,
+    onPickStart: () -> Unit,
+    onPickEnd: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { onExpandedChange(!expanded) },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        androidx.compose.ui.res.stringResource(
+                            R.string.notification_alert_settings_title
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        androidx.compose.ui.res.stringResource(
+                            if (settings.enabled) R.string.notification_alert_settings_status_on
+                            else R.string.notification_alert_settings_status_off
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (settings.enabled) StatusSuccess
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { onExpandedChange(!expanded) }) {
+                    Text(
+                        androidx.compose.ui.res.stringResource(
+                            if (expanded) R.string.notification_alert_settings_done
+                            else R.string.notification_alert_settings_edit
+                        )
+                    )
+                }
+            }
+            if (expanded) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_alert_enable
+                                ),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_alert_enable_detail
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.enabled,
+                            onCheckedChange = { onUpdate(settings.copy(enabled = it)) }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_alert_quiet_toggle
+                                ),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_alert_quiet_detail
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.quietHoursEnabled,
+                            onCheckedChange = {
+                                onUpdate(settings.copy(quietHoursEnabled = it))
+                            }
+                        )
+                    }
+                    if (settings.quietHoursEnabled) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onPickStart,
+                                modifier = Modifier.weight(1f),
+                                shape = AppShapes.Control
+                            ) {
+                                Text(
+                                    androidx.compose.ui.res.stringResource(
+                                        R.string.notification_alert_quiet_start
+                                    ) + " " + formatMinutesOfDay(settings.quietStartMinutes)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onPickEnd,
+                                modifier = Modifier.weight(1f),
+                                shape = AppShapes.Control
+                            ) {
+                                Text(
+                                    androidx.compose.ui.res.stringResource(
+                                        R.string.notification_alert_quiet_end
+                                    ) + " " + formatMinutesOfDay(settings.quietEndMinutes)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = importantText,
+                        onValueChange = onImportantTextChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_alert_important_label
+                                )
+                            )
+                        },
+                        supportingText = {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_alert_important_hint
+                                )
+                            )
+                        },
+                        minLines = 1,
+                        maxLines = 3,
+                        shape = AppShapes.Control,
+                        colors = droidanceFieldColors()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationDigestCard(
+    item: NotificationInfo,
+    state: NotificationDigestUiState,
+    viewModel: NotificationDigestViewModel,
+    onConfirmSend: (String) -> Unit
+) {
+    val selected = item.key in state.selectedKeys
+    val sent = item.key in state.sentKeys
+    val draft = state.replyDrafts[item.key]
+    val editing = state.editingReplyKey == item.key
+    val busy = state.replyBusyKey == item.key
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = AppShapes.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = droidanceCardBorder()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { viewModel.toggleSelected(item.key) }
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.title.ifBlank { item.appName },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${item.appName} · ${formatWorkbenchTime(item.timestamp)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (item.content.isNotBlank()) {
+                Text(
+                    item.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
+            when {
+                sent -> Text(
+                    androidx.compose.ui.res.stringResource(R.string.notification_digest_sent),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StatusSuccess,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                )
+                editing -> {
+                    OutlinedTextField(
+                        value = draft.orEmpty(),
+                        onValueChange = { viewModel.updateReplyDraft(item.key, it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_reply_label
+                                )
+                            )
+                        },
+                        minLines = 1,
+                        maxLines = 4,
+                        shape = AppShapes.Control,
+                        colors = droidanceFieldColors()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.discardReply(item.key) },
+                            enabled = !busy
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_discard_reply
+                                )
+                            )
+                        }
+                        Button(
+                            onClick = { onConfirmSend(item.key) },
+                            enabled = !busy && !draft.isNullOrBlank(),
+                            shape = AppShapes.Control
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    if (busy) R.string.notification_digest_sending
+                                    else R.string.notification_digest_confirm_send
+                                )
+                            )
+                        }
+                    }
+                }
+                !draft.isNullOrBlank() -> {
+                    Text(
+                        draft,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.beginReplyEdit(item.key) },
+                            enabled = !busy
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_edit_reply
+                                )
+                            )
+                        }
+                        TextButton(
+                            onClick = { viewModel.discardReply(item.key) },
+                            enabled = !busy
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_discard_reply
+                                )
+                            )
+                        }
+                        Button(
+                            onClick = { onConfirmSend(item.key) },
+                            enabled = !busy,
+                            shape = AppShapes.Control
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_confirm_send
+                                )
+                            )
+                        }
+                    }
+                }
+                else -> Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.canReply) {
+                        TextButton(
+                            onClick = { viewModel.draftReply(item.key) },
+                            enabled = !busy && state.replyBusyKey == null
+                        ) {
+                            if (busy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    androidx.compose.ui.res.stringResource(
+                                        R.string.notification_digest_generating
+                                    )
+                                )
+                            } else {
+                                Text(
+                                    androidx.compose.ui.res.stringResource(
+                                        R.string.notification_digest_generate_reply
+                                    )
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { viewModel.beginReplyEdit(item.key) },
+                            enabled = !busy
+                        ) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_write_reply
+                                )
+                            )
+                        }
+                    } else {
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.notification_digest_no_direct_reply
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
+                        )
+                        TextButton(onClick = { viewModel.openNotification(item.key) }) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.notification_digest_open
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (state.replyErrorFor == item.key && state.replyError != null) {
+                Text(
+                    notificationDigestErrorText(state.replyError),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun notificationDigestErrorText(error: NotificationDigestError): String =
+    androidx.compose.ui.res.stringResource(
+        when (error) {
+            NotificationDigestError.MODEL_UNAVAILABLE -> R.string.notification_digest_error_model
+            NotificationDigestError.EMPTY_RESPONSE -> R.string.notification_digest_error_empty
+            NotificationDigestError.REQUEST_FAILED -> R.string.notification_digest_error_request
+            NotificationDigestError.NO_SELECTION -> R.string.notification_digest_error_selection
+            NotificationDigestError.SEND_FAILED -> R.string.notification_digest_error_send
+            NotificationDigestError.REPLY_UNSUPPORTED -> R.string.notification_digest_error_reply_unsupported
+            NotificationDigestError.OPEN_FAILED -> R.string.notification_digest_error_open
+        }
+    )
 
 private fun formatRate(rate: Double?): String =
     rate?.let { String.format(Locale.US, "%.1f%%", it * 100.0) } ?: "—"
@@ -2336,6 +3067,7 @@ private fun EvaluationWorkbenchTab(
     state: WorkbenchUiState,
     viewModel: WorkbenchViewModel
 ) {
+    val context = LocalContext.current
     var editorOpen by remember { mutableStateOf(false) }
     var editingCase by remember { mutableStateOf<EvaluationCaseDefinition?>(null) }
     var deleteCase by remember { mutableStateOf<EvaluationCaseDefinition?>(null) }
@@ -2344,6 +3076,9 @@ private fun EvaluationWorkbenchTab(
     }
     val caseNames = remember(state.evaluations.cases) {
         state.evaluations.cases.associate { it.id to it.name }
+    }
+    val metrics = remember(state.evaluations) {
+        com.droidance.core.agent.evaluation.EvaluationMetricsCalculator.summarize(state.evaluations)
     }
 
     LazyColumn(
@@ -2379,6 +3114,56 @@ private fun EvaluationWorkbenchTab(
                 }
             }
         }
+        if (metrics.resultCount > 0) {
+            item {
+                Surface(
+                    shape = AppShapes.Small,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            androidx.compose.ui.res.stringResource(R.string.workbench_eval_summary_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.workbench_eval_summary_line,
+                                metrics.resultCount,
+                                (metrics.passRate * 100).roundToInt(),
+                                (metrics.averageScore * 100).roundToInt()
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            androidx.compose.ui.res.stringResource(
+                                R.string.workbench_eval_summary_runtime,
+                                "%.1f".format(Locale.getDefault(), metrics.averageToolCalls),
+                                metrics.averageDurationMillis,
+                                metrics.totalInputTokens + metrics.totalOutputTokens
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (metrics.regressions > 0) {
+                            Text(
+                                androidx.compose.ui.res.stringResource(
+                                    R.string.workbench_eval_summary_regressions,
+                                    metrics.regressions
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (state.evaluations.cases.isEmpty()) {
             item {
                 EmptyWorkbenchState(androidx.compose.ui.res.stringResource(R.string.workbench_eval_empty))
@@ -2393,7 +3178,18 @@ private fun EvaluationWorkbenchTab(
                         editorOpen = true
                     },
                     onAcceptBaseline = { viewModel.acceptBaseline(evaluationCase.id) },
-                    onDelete = { deleteCase = evaluationCase }
+                    onDelete = { deleteCase = evaluationCase },
+                    onRun = {
+                        context.startActivity(
+                            android.content.Intent(context, com.droidance.MainActivity::class.java)
+                                .addFlags(
+                                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                )
+                                .putExtra(com.droidance.MainActivity.EXTRA_PREFILL_PROMPT, evaluationCase.prompt)
+                        )
+                    }
                 )
             }
         }
@@ -2460,7 +3256,8 @@ private fun EvaluationCaseCard(
     latest: TaskEvaluationResult?,
     onEdit: () -> Unit,
     onAcceptBaseline: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onRun: () -> Unit
 ) {
     Surface(
         shape = AppShapes.Small,
@@ -2523,6 +3320,11 @@ private fun EvaluationCaseCard(
                 horizontalArrangement = Arrangement.End,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                TextButton(onClick = onRun) {
+                    Icon(DroidanceIcons.Play, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(androidx.compose.ui.res.stringResource(R.string.workbench_eval_run_case))
+                }
                 TextButton(onClick = onEdit) {
                     Text(androidx.compose.ui.res.stringResource(R.string.common_edit))
                 }

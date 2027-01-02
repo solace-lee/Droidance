@@ -94,4 +94,21 @@ class RuntimeKnowledgeHandler @Inject constructor(
         }
         return activeTurn?.let { experiences.finalizeTurn(it.scope.turnId) }.orEmpty()
     }
+
+    fun skillCatalogContext(
+        availableCapabilities: Set<String>,
+        maxChars: Int,
+        query: String,
+        compact: Boolean
+    ): String {
+        val packages = skillEngine.catalogAppPackages()
+        val installedVersions = if (packages.isEmpty()) emptyMap() else experiences.installedVersions(packages)
+        return skillEngine.catalogContext(
+            availableCapabilities = availableCapabilities,
+            maxChars = maxChars,
+            query = query,
+            compact = compact,
+            installedVersions = installedVersions
+        )
+    }
 }

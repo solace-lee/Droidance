@@ -79,6 +79,7 @@ import kotlinx.coroutines.withContext
 
 enum class WorkbenchTab {
     TASKS,
+    NOTIFICATIONS,
     CODE,
     KNOWLEDGE,
     EVALUATION,

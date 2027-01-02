@@ -66,29 +66,43 @@ class SkillEngine @Inject constructor(
         availableCapabilities: Set<String>,
         maxChars: Int,
         query: String = "",
-        compact: Boolean = false
+        compact: Boolean = false,
+        installedVersions: Map<String, String> = emptyMap()
     ): String {
         val candidates = loadSkillCatalog().filter { it.enabled && it.allowImplicitInvocation &&
             missingRequiredCapabilities(it, availableCapabilities).isEmpty() }
-            .sortedWith(compareByDescending<SkillInfo> { skillRelevance(it, query) }.thenBy { it.name })
+            .map { withCandidateFeedback(it) ?: it }
+            .sortedWith(compareByDescending<SkillInfo> { skillRelevance(it, query, installedVersions) }.thenBy { it.name })
             .mapIndexed { index, skill -> if (!compact && index < SkillCandidateFeedback.DEFAULT_WINDOW_LIMIT)
-                withCandidateFeedback(skill) ?: skill else skill }
-        return buildSkillCatalogContext(candidates, availableCapabilities, maxChars, query, compact)
+                skill else skill.copy(recentFeedback = null) }
+        return buildSkillCatalogContext(
+            candidates,
+            availableCapabilities,
+            maxChars,
+            query,
+            compact,
+            preserveOrder = true
+        )
     }
+
+    @Synchronized
+    fun catalogAppPackages(): Set<String> = loadSkillCatalog().flatMap { skill ->
+        skill.appsRequired + skill.appVersions.keys
+    }.toSet()
 
     @Synchronized
     fun searchSkills(query: String, limit: Int = 5): List<SkillInfo> {
         val q = query.trim().lowercase(Locale.ROOT)
         val catalog = loadSkillCatalog().filter { it.enabled && !it.isDraft }
+            .map { withCandidateFeedback(it) ?: it }
         if (q.isBlank() || q == "*") {
             return catalog.sortedBy { it.name.lowercase(Locale.ROOT) }.take(limit.coerceIn(1, 20))
-                .mapNotNull(::withCandidateFeedback)
         }
         return catalog.map { skill -> skill to skillRelevance(skill, q) }
             .filter { it.second > 0 }
             .sortedWith(compareByDescending<Pair<SkillInfo, Int>> { it.second }.thenBy { it.first.name.lowercase(Locale.ROOT) })
             .take(limit.coerceIn(1, 20))
-            .mapNotNull { withCandidateFeedback(it.first) }
+            .map { it.first }
     }
 
     private fun withCandidateFeedback(skill: SkillInfo): SkillInfo? {
@@ -633,23 +647,57 @@ data class SkillInfo(
     fun displayDescription(language: String): String = displayDescriptions[language] ?: description
 }
 
-internal fun skillRelevance(skill: SkillInfo, query: String): Int {
+internal fun skillRelevance(
+    skill: SkillInfo,
+    query: String,
+    installedVersions: Map<String, String> = emptyMap()
+): Int {
     val tokens = tokenizeMemoryQuery(query).ifEmpty { listOf(query.trim().lowercase(Locale.ROOT)).filter(String::isNotEmpty) }
     val searchable = (listOf(skill.name, skill.description) + skill.displayNames.values +
-        skill.displayDescriptions.values).joinToString("\n").lowercase(Locale.ROOT)
-    return com.droidance.core.knowledge.memory.MemoryQueryRelevance.score(searchable, tokens)
+        skill.displayDescriptions.values + skill.appsRequired + skill.appVersions.keys)
+        .joinToString("\n").lowercase(Locale.ROOT)
+    val lexical = com.droidance.core.knowledge.memory.MemoryQueryRelevance.score(searchable, tokens)
+    val feedback = skill.recentFeedback?.let { recent ->
+        if (recent.recentCount == 0) 0 else {
+            val net = (recent.succeeded - recent.failed) * 8 / recent.recentCount
+            net + when (recent.latestOutcome) {
+                "succeeded" -> 6
+                "failed" -> -12
+                "unknown" -> -3
+                else -> 0
+            }
+        }
+    } ?: 0
+    val appAffinity = if (installedVersions.isEmpty()) 0 else buildList {
+        if (skill.appsRequired.isNotEmpty()) {
+            val hits = skill.appsRequired.count { it in installedVersions }
+            if (hits == 0) add(-80) else add(hits * 10)
+        }
+        skill.appVersions.forEach { (pkg, expected) ->
+            val rawInstalled = installedVersions[pkg] ?: return@forEach
+            val installed = rawInstalled.substringAfter(':', missingDelimiterValue = rawInstalled)
+            val expectedName = expected.substringAfter(':', missingDelimiterValue = expected)
+            val expectedPrefix = expectedName.substringBefore('.').takeIf(String::isNotBlank)
+            if (expectedPrefix != null && installed.startsWith(expectedPrefix)) add(12) else add(-18)
+        }
+    }.sum()
+    return lexical + feedback + appAffinity
 }
 
 fun buildSkillCatalogContext(skills: List<SkillInfo>, availableCapabilities: Set<String>, maxChars: Int = Int.MAX_VALUE,
-                            query: String = "", compact: Boolean = false): String {
+                            query: String = "", compact: Boolean = false,
+                            preserveOrder: Boolean = false): String {
     require(maxChars >= 256)
     val prefix = "<available_skills>\n"
     val suffix = "</available_skills>"
     val lines = mutableListOf<String>()
     var used = prefix.length + suffix.length
-    skills.filter { it.enabled && !it.isDraft && it.allowImplicitInvocation && missingRequiredCapabilities(it, availableCapabilities).isEmpty() }
-        .sortedWith(compareByDescending<SkillInfo> { skillRelevance(it, query) }
-            .thenBy { it.name.lowercase(Locale.ROOT) }.thenBy { it.id })
+    val eligible = skills.filter { it.enabled && !it.isDraft && it.allowImplicitInvocation && missingRequiredCapabilities(it, availableCapabilities).isEmpty() }
+    val ordered = if (preserveOrder) eligible else eligible.sortedWith(
+        compareByDescending<SkillInfo> { skillRelevance(it, query) }
+            .thenBy { it.name.lowercase(Locale.ROOT) }.thenBy { it.id }
+    )
+    ordered
         .forEach { skill ->
             val line = if (compact) {
                 "- ${skill.name}: ${skill.description.replace(Regex("\\s+"), " ").take(90)}\n"

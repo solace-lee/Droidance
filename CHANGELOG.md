@@ -8,6 +8,12 @@ Record a notable change in `Unreleased` within the same pull request that implem
 
 ## [Unreleased]
 
+- Add accessibility + bundled local OCR + visual fallback screen fusion, versioned app adapter packs, semantic action verification with bounded recovery, and a durable idempotency ledger for external writes.
+- Add local voice intent routing for app foregrounding, system panels, alarms, memory commands and compound contact messaging, plus feedback/version-aware skill retrieval and event-driven waits.
+- Expand proactive triggers to WiFi, Bluetooth, daily time, battery and foreground apps; add repeated-task automation suggestions that require explicit confirmation before creation.
+- Add a structured personal memory center with global/contact/app scopes, expiry, edit/delete controls, secret rejection, scoped prompt projection and voice remember/forget commands.
+- Add evaluation aggregate metrics and one-tap replay prompts, plus parallel memory context preparation.
+
 ## [0.6.2] - 2026-12-30
 
 - Add customizable offline voice wake words with the default phrase `贾维斯`, covering Chinese and common English phrases, a foreground listener, notification controls, a Quick Settings tile, and a system assistant-role request.

@@ -18,4 +18,9 @@ class ResidentNotificationAccess @Inject constructor(private val driver: NativeI
         putString("key", key); displayId?.let { putInt("display", it) }
     }).getBoolean("result")
     fun dismissNotification(key: String) { driver.command("notificationDismiss", Bundle().apply { putString("key", key) }) }
+    fun replyToNotification(key: String, text: String): Boolean =
+        driver.command("notificationReply", Bundle().apply {
+            putString("key", key)
+            putString("text", text)
+        }).getBoolean("result")
 }

@@ -13,6 +13,12 @@ import com.droidance.daemon.DeviceExecutionGuard
 import com.droidance.daemon.TaskExecutionService
 import com.droidance.runtime.RuntimeNotifications
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.time.LocalDateTime
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +43,13 @@ class ProactiveCoordinator @Inject constructor(
     private val deviceExecutionGuard: DeviceExecutionGuard
 ) {
     @Volatile private var started = false
+    private val recentFingerprints = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Long>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 512
+        }
+    )
+    private val lastExternalEventByRule = ConcurrentHashMap<String, Long>()
+    private val dailyFired = ConcurrentHashMap<String, String>()
 
     fun start() {
         if (started) return
@@ -44,6 +57,7 @@ class ProactiveCoordinator @Inject constructor(
         store.recoverInterrupted()
         scope.launch(Dispatchers.IO) { notificationLoop() }
         scope.launch(Dispatchers.Default) { executionLoop() }
+        scope.launch(Dispatchers.Default) { dailyTimeLoop() }
     }
 
     private suspend fun notificationLoop() {
@@ -110,30 +124,158 @@ class ProactiveCoordinator @Inject constructor(
     fun handleExternalEvent(type: String) {
         val triggerType = runCatching { ProactiveTriggerType.valueOf(type) }.getOrNull() ?: return
         if (triggerType == ProactiveTriggerType.NOTIFICATION) return
+        handleExternalEvent(ProactiveEvent(
+            type = triggerType,
+            source = "system:$type",
+            title = externalEventTitle(triggerType, ProactiveEvent(triggerType, "system:$type"))
+        ))
+    }
+
+    fun handleExternalEvent(event: ProactiveEvent) {
+        if (event.type == ProactiveTriggerType.TIME_DAILY) return
         val now = System.currentTimeMillis()
-        store.ownerRules().filter { it.enabled && it.triggerType == triggerType }.forEach { rule ->
-            val title = when (triggerType) {
-                ProactiveTriggerType.CHARGING_CONNECTED -> "Charger connected"
-                ProactiveTriggerType.CHARGING_DISCONNECTED -> "Charger disconnected"
-                else -> triggerType.name
-            }
-            val event = ProactivePendingEvent(
-                id = "${rule.id}:$triggerType:$now",
-                ruleId = rule.id,
-                ruleTitle = rule.title,
-                instruction = rule.instruction,
-                source = "system:$type",
-                eventTitle = title,
-                fingerprint = "system:$type:${rule.id}:$now",
-                occurredAtMs = now,
-                queuedAtMs = now
+        val appName = event.packageName.takeIf(String::isNotBlank)?.let { pkg ->
+            runCatching {
+                context.packageManager.getApplicationInfo(pkg, 0)
+                    .loadLabel(context.packageManager).toString()
+            }.getOrDefault(pkg)
+        }.orEmpty()
+        val matchingRules = store.ownerRules().filter { rule ->
+            ProactiveEventMatcher.matches(
+                rule = rule,
+                event = event,
+                appName = appName,
+                ownPackageName = context.packageName
             )
-            store.recordTriggered(rule.id, now)
-            if (rule.autoRun) {
-                store.enqueue(rule, event.source, event.eventTitle, "", event.fingerprint, now)
-            } else {
-                notifySuggestion(rule, buildPrompt(rule, event))
+        }
+        matchingRules.forEach { rule ->
+            if (event.type == ProactiveTriggerType.NOTIFICATION) {
+                val dedupe = "notification:${rule.id}:${event.packageName}:${event.title}:${event.content}"
+                if (!rememberFingerprint(dedupe)) return@forEach
             }
+            if (event.type != ProactiveTriggerType.NOTIFICATION) {
+                val stateKey = when (event.type) {
+                    ProactiveTriggerType.APP_FOREGROUND -> event.packageName
+                    ProactiveTriggerType.WIFI_CONNECTED,
+                    ProactiveTriggerType.WIFI_DISCONNECTED -> event.networkName
+                    ProactiveTriggerType.BLUETOOTH_CONNECTED,
+                    ProactiveTriggerType.BLUETOOTH_DISCONNECTED -> event.deviceName
+                    else -> ""
+                }
+                val debounceKey = "${rule.id}:${event.type}:$stateKey"
+                val previous = lastExternalEventByRule[debounceKey]
+                val debounceMs = when (event.type) {
+                    ProactiveTriggerType.BATTERY_CHARGED -> BATTERY_CHARGED_COOLDOWN_MS
+                    ProactiveTriggerType.BATTERY_LOW -> BATTERY_LOW_COOLDOWN_MS
+                    else -> EVENT_DEBOUNCE_MS
+                }
+                if (previous != null && now - previous < debounceMs) return@forEach
+                lastExternalEventByRule[debounceKey] = now
+            }
+            val title = event.title.ifBlank { externalEventTitle(event.type, event) }
+            val content = buildString {
+                if (event.content.isNotBlank()) append(event.content)
+                if (event.packageName.isNotBlank() && event.packageName != appName) {
+                    if (isNotEmpty()) append('\n')
+                    append("package=").append(event.packageName)
+                }
+                if (appName.isNotBlank() && appName != event.packageName && event.type in setOf(
+                        ProactiveTriggerType.APP_FOREGROUND,
+                        ProactiveTriggerType.NOTIFICATION
+                    )) {
+                    if (isNotEmpty()) append('\n')
+                    append("app=").append(appName)
+                }
+                if (event.networkName.isNotBlank()) {
+                    if (isNotEmpty()) append('\n')
+                    append("network=").append(event.networkName)
+                }
+                if (event.deviceName.isNotBlank()) {
+                    if (isNotEmpty()) append('\n')
+                    append("device=").append(event.deviceName)
+                }
+                if (event.batteryPercent >= 0) {
+                    if (isNotEmpty()) append('\n')
+                    append("battery=").append(event.batteryPercent).append('%')
+                }
+            }.take(2_000)
+            val fingerprint = event.fingerprint.takeIf(String::isNotBlank)
+                ?.let { "${rule.id}:$it:$now" }
+                ?: "event:${event.type}:${rule.id}:$now"
+            dispatch(
+                rule = rule,
+                source = event.source.ifBlank { "system:${event.type.name}" },
+                title = title,
+                content = content,
+                fingerprint = fingerprint,
+                occurredAtMs = event.occurredAtMs.takeIf { it > 0L } ?: now,
+                nowMs = now
+            )
+        }
+    }
+
+    private suspend fun dailyTimeLoop() {
+        val formatter = DateTimeFormatter.ofPattern("HH:mm")
+        while (currentCoroutineContext().isActive) {
+            runCatching {
+                val now = LocalDateTime.now()
+                val minuteKey = now.format(formatter)
+                val dayKey = now.toLocalDate().toString() + ":" + minuteKey
+                val rules = store.ownerRules().filter {
+                    it.enabled && ProactiveEventMatcher.isDailyTimeDue(it, minuteKey)
+                }
+                val nowMs = System.currentTimeMillis()
+                rules.forEach { rule ->
+                    val lastAt = rule.lastTriggeredAtMs
+                    if (lastAt > 0L) {
+                        val last = LocalDateTime.ofInstant(Instant.ofEpochMilli(lastAt), ZoneId.systemDefault())
+                        if (last.toLocalDate() == now.toLocalDate() && last.format(formatter) == minuteKey) {
+                            return@forEach
+                        }
+                    }
+                    val previous = dailyFired.put(rule.id, dayKey)
+                    if (previous == dayKey) return@forEach
+                    dispatch(
+                        rule = rule,
+                        source = "time:daily",
+                        title = "Daily $minuteKey",
+                        content = "",
+                        fingerprint = "time:${rule.id}:$dayKey",
+                        occurredAtMs = nowMs,
+                        nowMs = nowMs
+                    )
+                }
+            }
+            delay(15_000L)
+        }
+    }
+
+    private fun dispatch(
+        rule: ProactiveRule,
+        source: String,
+        title: String,
+        content: String,
+        fingerprint: String,
+        occurredAtMs: Long,
+        nowMs: Long
+    ) {
+        val event = ProactivePendingEvent(
+            id = "${rule.id}:$fingerprint",
+            ruleId = rule.id,
+            ruleTitle = rule.title,
+            instruction = rule.instruction,
+            source = source.take(120),
+            eventTitle = title.take(500),
+            eventContent = content.take(2_000),
+            fingerprint = fingerprint.take(300),
+            occurredAtMs = occurredAtMs,
+            queuedAtMs = nowMs
+        )
+        store.recordTriggered(rule.id, nowMs)
+        if (rule.autoRun) {
+            store.enqueue(rule, event.source, event.eventTitle, event.eventContent, event.fingerprint, nowMs)
+        } else {
+            notifySuggestion(rule, buildPrompt(rule, event))
         }
     }
 
@@ -153,6 +295,9 @@ class ProactiveCoordinator @Inject constructor(
 
     private fun onNotification(rule: ProactiveRule, info: NotificationInfo) {
         val key = "${info.key}:${info.timestamp}"
+        val fingerprint = "notification:${rule.id}:$key"
+        val dedupe = "notification:${rule.id}:${info.packageName}:${info.title}:${info.content}"
+        if (!rememberFingerprint(dedupe)) return
         val event = ProactivePendingEvent(
             id = "${rule.id}:$key",
             ruleId = rule.id,
@@ -161,7 +306,7 @@ class ProactiveCoordinator @Inject constructor(
             source = "notification:${info.packageName}",
             eventTitle = info.title,
             eventContent = info.content,
-            fingerprint = "notification:${rule.id}:$key",
+            fingerprint = fingerprint,
             occurredAtMs = info.timestamp,
             queuedAtMs = System.currentTimeMillis()
         )
@@ -239,11 +384,39 @@ class ProactiveCoordinator @Inject constructor(
         )
     }
 
+    private fun rememberFingerprint(fingerprint: String): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(recentFingerprints) {
+            val previous = recentFingerprints[fingerprint]
+            if (previous != null && now - previous < FINGERPRINT_RETENTION_MS) return false
+            recentFingerprints[fingerprint] = now
+            return true
+        }
+    }
+
+    private fun externalEventTitle(type: ProactiveTriggerType, event: ProactiveEvent): String = when (type) {
+        ProactiveTriggerType.CHARGING_CONNECTED -> "Charger connected"
+        ProactiveTriggerType.CHARGING_DISCONNECTED -> "Charger disconnected"
+        ProactiveTriggerType.WIFI_CONNECTED -> "WiFi connected"
+        ProactiveTriggerType.WIFI_DISCONNECTED -> "WiFi disconnected"
+        ProactiveTriggerType.BLUETOOTH_CONNECTED -> "Bluetooth connected"
+        ProactiveTriggerType.BLUETOOTH_DISCONNECTED -> "Bluetooth disconnected"
+        ProactiveTriggerType.TIME_DAILY -> "Daily time reached"
+        ProactiveTriggerType.BATTERY_LOW -> "Battery low"
+        ProactiveTriggerType.BATTERY_CHARGED -> "Battery charged"
+        ProactiveTriggerType.APP_FOREGROUND -> "App in foreground"
+        ProactiveTriggerType.NOTIFICATION -> event.title.ifBlank { "Notification" }
+    }
+
     private companion object {
         const val TAG = "ProactiveCoordinator"
         const val NOTIFICATION_BASE_ID = 12000
         const val NOTIFICATION_POLL_MS = 3_000L
         const val MAX_SEEN_NOTIFICATIONS = 512
+        const val EVENT_DEBOUNCE_MS = 5_000L
+        const val BATTERY_LOW_COOLDOWN_MS = 30 * 60 * 1000L
+        const val BATTERY_CHARGED_COOLDOWN_MS = 12 * 60 * 60 * 1000L
+        const val FINGERPRINT_RETENTION_MS = 30 * 60 * 1000L
     }
 }
 

@@ -21,6 +21,7 @@ import com.droidance.debug.DebugLogManager
 import com.droidance.core.agent.debug.recordRuntimeFailure
 import com.droidance.core.device.debug.DiagnosticsCollector
 import com.droidance.core.agent.tools.ModelCoordinateMapper
+import com.droidance.core.agent.tools.ScreenPerceptionFusion
 import com.droidance.core.agent.tools.ToolProtocolResult
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -56,7 +57,8 @@ class ObserveScreenTool @Inject constructor(
     private val executionContextStore: ExecutionContextStore,
     private val virtualSpaceManager: Lazy<com.droidance.agent.device.VirtualSpaceManager>,
     private val accessibilityReader: AccessibilityScreenReader,
-    private val privacyPolicies: com.droidance.privacy.AppPrivacyPolicyStore
+    private val privacyPolicies: com.droidance.privacy.AppPrivacyPolicyStore,
+    private val localOcrEngine: LocalOcrEngine
 ) {
     data class PublishedVisionFrame(
         val imageBase64: String?,
@@ -84,6 +86,7 @@ class ObserveScreenTool @Inject constructor(
         /** 指纹观察缓存容量：覆盖"列表→详情→返回列表"往返，命中即省缩放+编码。 */
         const val OBSERVE_CACHE_MAX_ENTRIES = 8
         const val MODE_PURE_VLM = "pure_vlm"
+        const val MODE_FUSED_TEXT = "fused_text"
         const val MODE_CROP_ZOOM = "crop_zoom"
         const val MODE_NONE = "none"
     }
@@ -103,7 +106,8 @@ class ObserveScreenTool @Inject constructor(
         val frameOrigin: Pair<Int, Int>,
         val readableText: String?,
         val screenText: String? = null,
-        val modelImageBytes: ByteArray? = null
+        val modelImageBytes: ByteArray? = null,
+        val semanticFingerprint: String? = null
     )
 
     @Volatile
@@ -242,6 +246,7 @@ class ObserveScreenTool @Inject constructor(
         privacyBlockedScreen(runCatching {
             localActionVerifier.currentForegroundPackageForContext(executionContext)
         }.getOrNull())?.let { return it }
+        var accessibilitySnapshot: AccessibilityScreenSnapshot? = null
         if (accessibilityReader.isEnabled()) {
             val expectedPackage = runCatching {
                 localActionVerifier.currentForegroundPackageForContext(executionContext)
@@ -249,15 +254,20 @@ class ObserveScreenTool @Inject constructor(
             val snapshot = accessibilityReader.captureSettled(executionContext, expectedPackage)
             if (snapshot != null) {
                 privacyBlockedScreen(snapshot.packageName ?: expectedPackage)?.let { return it }
-                if (snapshot.readableText.isNotBlank()) {
+                accessibilitySnapshot = snapshot
+                if (ScreenPerceptionFusion.accessibilitySufficient(snapshot)) {
                     return publishAccessibilityObservation(snapshot, totalStarted)
                 }
             }
             debugLogManager.appendEvent(
-                "observe_screen accessibility unavailable or empty; falling back to screen capture"
+                "observe_screen accessibility sparse or unavailable; fusing with local OCR and screen capture"
             )
         }
-        setLastDumpElements?.invoke(emptyList())
+        if (accessibilitySnapshot != null) {
+            cacheAccessibilitySnapshot(accessibilitySnapshot)
+        } else {
+            setLastDumpElements?.invoke(emptyList())
+        }
         // 按当前执行空间截图。虚拟空间必须保持与主屏隔离，不能在后台帧失败时偷看主屏。
         val captureDisplayId = displayId.takeUnless { it == 0 }
         val prepared = providedFrame?.let { LiveCapture.resolve(it, executionContext) }
@@ -279,6 +289,9 @@ class ObserveScreenTool @Inject constructor(
             )
         } else captureObservedFrame()
         if (frame == null) {
+            if (accessibilitySnapshot != null && accessibilitySnapshot.readableText.isNotBlank()) {
+                return publishAccessibilityObservation(accessibilitySnapshot, totalStarted)
+            }
             val reason = deviceBackend.screenFailureMessage()
             if (executionContext.isVirtualSpace) {
                 debugLogManager.appendEvent("observe_screen displayId=$displayId screenshot failed; virtual space stays isolated: $reason")
@@ -333,7 +346,8 @@ class ObserveScreenTool @Inject constructor(
         val fingerprint = frame.sha256
         val perceptionMode = resolvePerceptionMode(capabilitySnapshot.visionProviderAvailable)
         val config = frameConfig()
-        val cacheKey = observeCacheKey(fingerprint, perceptionMode, config)
+        val mixedFingerprint = "$fingerprint|${accessibilitySnapshot?.fingerprint.orEmpty()}"
+        val cacheKey = observeCacheKey(mixedFingerprint, perceptionMode, config)
         observeCache.get(cacheKey)?.let { cached ->
             publishPendingScreenshot(
                 cached.modelFrameBase64,
@@ -351,7 +365,8 @@ class ObserveScreenTool @Inject constructor(
                 nativeVisualFingerprint = if (cached.mode == MODE_PURE_VLM) frame.visualFingerprint else null,
                 foregroundComponent = frame.foregroundComponent,
                 modelImageBytes = cached.modelImageBytes,
-                nativeChangeSignature = if (cached.mode == MODE_PURE_VLM) frame.changeSignature else null
+                nativeChangeSignature = if (cached.mode == MODE_PURE_VLM) frame.changeSignature else null,
+                semanticFingerprint = cached.semanticFingerprint
             )
             lastScreenFingerprint = fingerprint
             debugLogManager.appendEvent("⚡ observe_cache=hit mode=$perceptionMode fingerprint=$fingerprint")
@@ -360,40 +375,62 @@ class ObserveScreenTool @Inject constructor(
         }
         debugLogManager.appendEvent("⚡ observe_cache=miss mode=$perceptionMode fingerprint=$fingerprint")
         val captureMs = System.currentTimeMillis() - totalStarted
+        val physical = frame.physicalSize
+            ?: accessibilitySnapshot?.let { it.width to it.height }
+            ?: (0 to 0)
+        val ocrRegions = runCatching {
+            localOcrEngine.recognize(bytes, physical.first, physical.second)
+        }.getOrDefault(emptyList())
+        val fused = ScreenPerceptionFusion.fuse(
+            packageName = fgPkg ?: accessibilitySnapshot?.packageName,
+            width = physical.first,
+            height = physical.second,
+            accessibility = accessibilitySnapshot,
+            ocrRegions = ocrRegions,
+            visualFallbackAvailable = capabilitySnapshot.visionProviderAvailable,
+            foregroundComponent = frame.foregroundComponent ?: accessibilitySnapshot?.foregroundComponent
+        )
+        val hasFusedText = fused.readableText.isNotBlank()
 
         if (perceptionMode == MODE_PURE_VLM) {
             val activeWindow = resolveActiveWindow(
                 frame.foregroundComponent ?: localActionVerifier.currentForegroundComponentForContext(executionContext)
             )
-            val screenSize = frame.physicalSize
+            val screenSize = physical
             val modelFrame = frame.modelFrame(config)?.also(::logFrameScale)
             val modelBase64 = modelFrame?.base64Jpeg ?: frame.base64()
             publishPendingScreenshot(
                 modelBase64,
                 MODE_PURE_VLM,
                 modelFrame,
-                readableText = null,
-                screenText = null,
+                readableText = fused.readableText.takeIf { hasFusedText },
+                screenText = fused.modelOutput.takeIf { hasFusedText },
                 pixelReference = frame.pixelReference,
                 producedAtMs = frame.producedAtMs,
                 nativeImagePng = bytes,
                 nativeFrameSha256 = frame.sha256,
                 nativeVisualFingerprint = frame.visualFingerprint,
                 foregroundComponent = frame.foregroundComponent,
-                nativeChangeSignature = frame.changeSignature
+                nativeChangeSignature = frame.changeSignature,
+                semanticFingerprint = fused.fingerprint.takeIf { hasFusedText }
             )
             recordCuaFrameMetadata(
                 perceptionMode = MODE_PURE_VLM,
                 modelFrame = modelFrame,
                 screenSize = screenSize
             )
-            val responseText = buildPureVlmResponse(activeWindow, modelFrame?.modelSize ?: screenSize)
+            val responseText = if (hasFusedText) {
+                fused.modelOutput + "\n\nA clean screenshot is also attached to the next vision model call."
+            } else {
+                buildPureVlmResponse(activeWindow, modelFrame?.modelSize ?: screenSize)
+            }
             val totalMs = System.currentTimeMillis() - totalStarted
             debugLogManager.appendEvent(
                 "⚡ pure_vlm observe: capture=${captureMs}ms, capture_source=${frame.source}, " +
-                    "total=${totalMs}ms, pkg=${activeWindow?.packageName ?: "unknown"}"
+                    "total=${totalMs}ms, pkg=${activeWindow?.packageName ?: "unknown"}, " +
+                    "channels=${fused.channels.joinToString("+") { it.name.lowercase() }}, ocr=${fused.ocrRegionCount}"
             )
-            lastScreenFingerprint = fingerprint
+            lastScreenFingerprint = fused.fingerprint.takeIf { hasFusedText } ?: fingerprint
             observeCache.put(
                 cacheKey,
                 ObserveCacheEntry(
@@ -405,18 +442,69 @@ class ObserveScreenTool @Inject constructor(
                     frameSize = modelFrame?.modelSize ?: screenSize,
                     physicalFrameSize = modelFrame?.physicalSize ?: screenSize,
                     frameOrigin = 0 to 0,
-                    readableText = null,
-                    screenText = null,
-                    modelImageBytes = modelFrame?.jpegBytes
+                    readableText = fused.readableText.takeIf { hasFusedText },
+                    screenText = fused.modelOutput.takeIf { hasFusedText },
+                    modelImageBytes = modelFrame?.jpegBytes,
+                    semanticFingerprint = fused.fingerprint.takeIf { hasFusedText }
                 )
             )
             return ToolProtocolResult.success(responseText)
         }
 
+        if (hasFusedText) {
+            publishPendingScreenshot(
+                base64 = null,
+                mode = MODE_FUSED_TEXT,
+                frameScale = 1f,
+                frameSize = physical,
+                physicalFrameSize = physical,
+                physicalOrigin = 0 to 0,
+                readableText = fused.readableText,
+                screenText = fused.modelOutput,
+                producedAtMs = frame.producedAtMs,
+                pixelReference = frame.pixelReference,
+                foregroundComponent = frame.foregroundComponent,
+                semanticFingerprint = fused.fingerprint
+            )
+            recordCuaFrameMetadata(
+                perceptionMode = MODE_FUSED_TEXT,
+                modelFrame = null,
+                screenSize = physical
+            )
+            val totalMs = System.currentTimeMillis() - totalStarted
+            debugLogManager.appendEvent(
+                "⚡ fused_text observe: capture=${captureMs}ms, total=${totalMs}ms, " +
+                    "channels=${fused.channels.joinToString("+") { it.name.lowercase() }}, ocr=${fused.ocrRegionCount}"
+            )
+            lastScreenFingerprint = fused.fingerprint
+            observeCache.put(
+                cacheKey,
+                ObserveCacheEntry(
+                    fingerprint = fingerprint,
+                    mode = MODE_FUSED_TEXT,
+                    responseText = fused.modelOutput,
+                    modelFrameBase64 = null,
+                    frameScale = 1f,
+                    frameSize = physical,
+                    physicalFrameSize = physical,
+                    frameOrigin = 0 to 0,
+                    readableText = fused.readableText,
+                    screenText = fused.modelOutput,
+                    semanticFingerprint = fused.fingerprint
+                )
+            )
+            return ToolProtocolResult.success(fused.modelOutput).copy(
+                metrics = mapOf(
+                    "ocr_regions" to fused.ocrRegionCount.toLong(),
+                    "fused_perception_ms" to totalMs
+                )
+            )
+        }
+
         val activeWindow = resolveActiveWindow(
             localActionVerifier.currentForegroundComponentForContext(executionContext)
         )
-        val screenSize = frame.physicalSize
+        val screenSize = physical
         publishPendingScreenshot(null, MODE_NONE)
         recordCuaFrameMetadata(
             perceptionMode = MODE_NONE,
@@ -442,6 +530,7 @@ class ObserveScreenTool @Inject constructor(
                 physicalFrameSize = null,
                 frameOrigin = 0 to 0,
                 readableText = null,
+                semanticFingerprint = null
             )
         )
         return ToolProtocolResult.failed("VISION_PROVIDER_UNAVAILABLE", false)
